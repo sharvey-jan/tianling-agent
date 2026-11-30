@@ -1,0 +1,319 @@
+# 天灵 TianLing · 牛马智驾
+
+> 运行在浏览器里的智能体办公助手——**文档与数据不出本机，智能却不止于本地**。
+
+天灵是一个以「端侧优先（Local-first）」为核心架构理念的智能体办公助手。智能体内核由 Go 编写、编译为 WebAssembly（WASM）运行在浏览器中：文档解析、知识库检索、工具调用、沙箱文件系统等能力全部在本机完成；需要深度推理时自动调用在线大模型（DeepSeek / OpenAI / Claude / Qwen / GLM / Kimi / MiniMax / 小米 MiMo），隐私或轻量任务可走本地 Ollama，断网也能继续使用基础能力。
+
+## 核心特性
+
+| 能力 | 说明 |
+|---|---|
+| **端侧智能体内核** | Agent 运行时（检索增强、路由决策、工具调用、流式生成）编译为 WASM 在浏览器执行，纯静态部署、零后端 |
+| **多家在线推理** | 内置 DeepSeek、OpenAI GPT、Claude、通义千问、智谱 GLM、Kimi、MiniMax、小米 MiMo 与自定义 OpenAI 兼容厂家；Claude 走 Anthropic 原生 Messages 协议 |
+| **端云混合路由** | 按任务复杂度、隐私属性、提供方可用性自动分流本地 / 在线模型；主通道失败自动降级到另一端 |
+| **浏览器内本地 RAG** | 分块、BM25 关键词与向量混合检索全部在 WASM 中完成，索引持久化在 IndexedDB，文档永不上传 |
+| **多智能体编排** | Planner → Worker → Critic 协作并携带会话历史，规划、检索、模型、技能、MCP、文件操作以实时活动流展示，完成后自动折叠 |
+| **工具与技能** | 模型可调用时间、计算、知识库、网络搜索、文件沙箱等工具，以及文案创作、理财顾问、会议纪要等 9 项技能 |
+| **MCP 扩展** | 通过 Streamable HTTP 接入外部 MCP 服务，自动拉取工具并在编排中调用 |
+| **DeepSeek 联网搜索** | 直接调用 DeepSeek 官方 `/v1/tools/search`，无需额外搜索 Key；无 Key 时回退 Bing 网页代理 |
+| **沙箱文件系统** | 智能体可在隔离沙箱中创建目录、读写文件、规划目录结构，内容持久化在本地 IndexedDB；删除文件需用户确认 |
+| **多模态输入** | 对话支持发送图片（发给视觉模型）与文本文件附件；图片压缩后随消息发送，附件内容自动注入上下文 |
+| **模型手动选择** | 输入框可跳过智能路由手动指定本地 / 云端模型，或从 `/v1/models` 拉取的模型列表中选择 |
+| **语音输入** | 基于 Web Speech API 的中文连续语音识别（Chrome / Edge），中间结果实时预览 |
+| **生成中断** | 普通对话与深度编排均支持随时停止，保留已生成内容 |
+| **工作记录** | 编排成果自动归档，可编辑、重命名、预览、导出 Markdown / Word / PDF |
+| **对话体验** | 逐 token 打字机输出；回复以 Markdown 渲染；引用 `#qN` 定位原文并把引用内容注入上下文；回复支持复制、下载、引用 |
+| **端墨主题** | 浅色宣纸 / 深色墨色两套主题，支持系统跟随与手动切换 |
+
+## 整体架构
+
+```
+┌──────────────────── 浏览器（端侧运行时）────────────────────┐
+│                                                             │
+│  web/ · Vue3 + TS 界面层                                     │
+│  ┌────────┐ ┌────────┐ ┌────────┐ ┌────────┐ ┌──────────┐  │
+│  │ 对话    │ │ 知识库  │ │ 技能    │ │ MCP    │ │ 工作记录  │  │
+│  └────────┘ └────────┘ └────────┘ └────────┘ └──────────┘  │
+│                     │ JS ↔ WASM (syscall/js)                │
+│  go/ · 编译为 WASM 智能体内核                                │
+│  ┌──────────────────────────────┐                           │
+│  │ agentcore 智能体核心           │ 规划 · 工具循环 · 评审      │
+│  └──────────────────────────────┘                           │
+│  ┌────────┐ ┌─────┐ ┌──────┐ ┌──────┐ ┌───────┐            │
+│  │ doceng │ │ rag │ │ tool │ │ llm  │ │ store │            │
+│  │文档解析 │ │混合检索│ │工具/技能│ │多厂家 │ │IndexedDB│      │
+│  └────────┘ └─────┘ └──────┘ └──────┘ └───────┘            │
+└───────────────────────┬─────────────────────────────────────┘
+                        │ 同源代理（规避 CORS）
+     ┌──────────┬───────┴────────┬─────────────┬──────────────┐
+     ▼          ▼                ▼             ▼              ▼
+  Ollama    DeepSeek         OpenAI/Claude   Qwen/GLM…     MCP 服务
+ 本地推理   推理+联网搜索      GPT/Anthropic   国内在线模型   Streamable HTTP
+```
+
+## 目录结构
+
+```
+tianling-harness/
+├── go/                          # Go 源码 → 编译为 WASM
+│   ├── cmd/wasm/main.go         # WASM 入口，向 JS 暴露 tianling API
+│   └── internal/
+│       ├── jshttp/              # 浏览器 fetch 封装（JSON / SSE / 原始响应）
+│       ├── llm/                 # 多厂家客户端、流式工具调用、Anthropic 适配、路由
+│       ├── doceng/              # 文档解析（txt/md/csv/docx）
+│       ├── rag/                 # 分块 + BM25/向量混合检索 + 持久化
+│       ├── agentcore/           # 多智能体编排、活动流事件、工具循环
+│       ├── tool/                # 内置工具、技能、MCP 客户端、沙箱文件系统
+│       ├── skill/               # 技能注册表（API 展示）
+│       └── store/               # IndexedDB 持久化驱动
+├── web/                         # Vue3 + TS + Vite + Pinia 前端
+│   └── src/
+│       ├── wasm/                # WASM 加载器 + IndexedDB KV 存储
+│       ├── api/tianling.ts      # 内核类型化 API 封装
+│       ├── stores/              # Pinia：对话 / 知识库 / 设置 / 工作记录 / Toast
+│       ├── utils/               # 导出、主题、厂家预设、Markdown
+│       └── components/          # 对话 / 知识库 / 技能 / MCP / 设置 / 工作记录
+├── start.bat                    # Windows 一键启动
+├── start.sh                     # macOS / Linux 一键启动
+└── README.md
+```
+
+## 技术原理
+
+### 1. Go WASM 智能体内核
+
+`go/` 下的全部代码以 `GOOS=js GOARCH=wasm` 编译为单文件 `main.wasm`，通过 `syscall/js` 向浏览器暴露全局对象 `window.tianling`：
+
+| API | 作用 |
+|---|---|
+| `chat(payload, onDelta)` | 普通对话：检索增强 → 路由 → 流式生成；payload 支持 `route`/`model` 手动指定模型、`images` 传入图片 |
+| `orchestrate(payload, onEvent)` | 多智能体编排（携带会话历史），推送计划/步骤/活动/评审事件 |
+| `stop()` | 中止当前生成或编排（含流式请求取消） |
+| `ingestDoc(name, bytes)` / `ingestText(name, text)` | 文档解析、分块与索引 |
+| `ragSearch / ragList / ragDelete / ragStats` | 本地知识库检索与管理 |
+| `reembed(onProgress)` | 为存量分块补做向量化 |
+| `getConfig / setConfig` | 推理、搜索、MCP 配置读写（IndexedDB） |
+| `tools()` / `skills()` | 工具与技能元信息 |
+
+流式输出不依赖 Go 的 `net/http`（js/wasm 下不支持响应体流式读取），而是直接驱动浏览器 `fetch` + `ReadableStream`，在 Go 侧以协程等待 Promise 的方式解析 SSE，把增量文本或工具调用通过回调推给前端。
+
+### 2. 多厂家在线推理
+
+设置中选择厂家会自动填充同源代理地址与默认模型，也可手动修改：
+
+| 厂家 | 代理路径 | 协议 |
+|---|---|---|
+| DeepSeek | `/api/deepseek` | OpenAI 兼容 |
+| OpenAI GPT | `/api/openai` | OpenAI 兼容 |
+| Claude | `/api/claude` | Anthropic Messages（原生适配） |
+| 通义千问 | `/api/qwen` | OpenAI 兼容（DashScope compatible-mode） |
+| 智谱 GLM | `/api/glm` | OpenAI 兼容 |
+| Kimi | `/api/moonshot` | OpenAI 兼容 |
+| MiniMax | `/api/minimax` | OpenAI 兼容 |
+| 小米 MiMo | `/api/mimo` | OpenAI 兼容 |
+| 自定义 | 自行填写 | OpenAI 兼容 |
+
+模型下拉框可通过所选厂家的 `/v1/models` 实时拉取当前可用模型。全部请求经 Vite 同源代理转发，避免浏览器 CORS，API Key 不经过天灵自己的服务器。
+
+### 3. 智能路由与降级
+
+`routeMode=auto` 时按以下优先级决策：
+
+1. **隐私信号**：命中敏感关键词（合同 / 薪资 / 身份证…）→ 优先本地；
+2. **复杂度信号**：总结、分析、代码、方案等 → 优先在线模型；
+3. **轻量信号**：寒暄、短文本 → 本地快速响应；
+4. **可用性降级**：本地不可达或在线未配置 Key 时自动切换；单次调用主通道失败会再降级到另一端。
+
+编排中的规划、执行、评审都走同一降级逻辑，避免某一步本地模型缺失导致整个任务失败。输入框中的模型下拉可跳过智能路由手动指定模型（本地 / 云端 / `/v1/models` 拉取的完整列表）。
+
+多模态：带图片的消息按 OpenAI 协议展开为 `text + image_url` 分段数组（Claude 转换为原生 image block）；前端发送前会将大图等比压缩到最长边 1280px。DeepSeek 聊天模型不支持视觉输入，带图发送时会得到明确报错提示。
+
+### 4. 浏览器内本地 RAG
+
+- **分块**：按段落聚合为约 500 字的块，块间保留约 60 字重叠；
+- **混合检索**：BM25（k1=1.5, b=0.75，CJK 双字组分词）与向量余弦相似度各占约 50%，向量不可用时退化为纯 BM25；
+- **文档解析**：txt / md / csv / docx 在 WASM 内解析；PDF 由前端 pdf.js 抽取文本后送入同一索引；
+- **向量**：优先 Ollama `/api/embeddings`，未部署时使用确定性字符 bigram 哈希向量；
+- **持久化**：索引序列化后经 `window.__tlStorage` 存入 IndexedDB，刷新不丢失。
+
+### 5. 多智能体编排与活动流
+
+开启「智能组织」后：
+
+- **Planner** 拆解任务为 2-5 步（末尾固定追加「汇总最终成果」）；Planner / Worker / Critic 都会注入最近 8 条会话历史（压缩后的摘要），多轮任务可引用前文；
+- **Worker** 逐步执行，每步注入前置产出、知识库片段，并拥有工具调用能力（最多 4 轮 模型 → 工具 → 模型）；
+- **Critic** 评审最终成果，不通过时携带意见对汇总步骤做一轮修订；
+- 前端展示的不是静态 todo 清单，而是**实时活动流**：单行思考文案持续覆盖、检索/模型/工具/技能/MCP/文件操作按发生顺序追加、撰写内容逐 token 流式、不同工作类型有独立配色与可展开输出；
+- 全部完成后活动流自动折叠为一行摘要，点击可展开回看。
+
+### 6. 工具、技能、MCP 与沙箱
+
+工具以 OpenAI function calling 方式提供给模型，执行器的 UI 类型分为 `tool / skill / mcp / web / kb / file`：
+
+| 类型 | 内置能力 |
+|---|---|
+| 工具 | `get_time` 当前时间、`calc` 表达式计算 |
+| 知识库 | `kb_search` 本地检索 |
+| 网络搜索 | `web_search`（DeepSeek `/v1/tools/search`，可回退 Bing） |
+| 技能 | 摘要提炼、翻译润色、结构大纲、信息抽取、文案创作、理财顾问、会议纪要、邮件撰写、方案策划 |
+| 文件沙箱 | `fs_list` 查看目录、`fs_read` 读取、`fs_write` 写入、`fs_mkdir` 创建目录、`fs_remove` 删除（需用户确认） |
+| MCP | 运行时通过 `initialize → tools/list → tools/call` 接入外部工具 |
+
+沙箱是隔离的虚拟文件系统，不是操作系统文件；路径会做规范化并限制在根目录内，内容以 JSON 持久化在 IndexedDB（键 `sandbox:fs`），跨会话可继续读写。
+
+### 7. 网络搜索
+
+默认调用 DeepSeek 官方搜索接口 `POST /v1/tools/search`，返回标题、链接、摘要、站点与时间，复用 DeepSeek 推理 Key（也可单独配置搜索 Key）。未配置 Key 时自动回退到 Bing 网页代理 `/api/search`。
+
+### 8. 多会话、工作记录与回复操作
+
+- 会话持久化在 IndexedDB，支持新建、切换、重命名（双击标题或 ✎）、删除与清空（均有确认）；
+- 编排成果自动进入「工作记录」，支持编辑、重命名、预览与导出 `.md`；
+- 助手回复支持「引用 / 复制 / 下载」：引用生成 `#qN` 链接并可定位原文，发送时把引用内容注入上下文；下载支持 Markdown、Word（.doc）与 PDF（浏览器打印）。
+
+## 开发与测试
+
+```bash
+# Go 单元测试（路由决策、多模态消息序列化、沙箱路径规范化等纯逻辑）
+# 通过 jshttp / store 的非 js 构建桩实现原生运行，无需浏览器
+cd go
+go test ./internal/...
+
+# 前端单元测试（Markdown 渲染与消毒、厂家预设）
+cd web
+npm install
+npm test
+```
+
+## 快速开始
+
+环境要求：**Go 1.22+**、**Node.js 18+**。
+
+```bash
+# Windows
+start.bat
+
+# macOS / Linux
+chmod +x start.sh
+./start.sh
+```
+
+脚本自动完成：编译 WASM 内核 → 安装前端依赖 → 启动开发服务器（http://localhost:5173）。
+
+启动后：
+
+1. 侧边栏显示「内核就绪」即加载成功；
+2. **⚙ 设置**：
+   - 路由与通道：选择智能路由 / 仅本地 / 仅在线；
+   - 在线推理：选择厂家、填写 API Key，点「刷新列表」拉取模型；
+   - 网络搜索：DeepSeek 联网搜索（默认）或 Bing；
+3. **知识库** 添加 txt / md / csv / docx / pdf 文档，本地解析不上传；
+4. **对话** 中提问，自动检索知识库并按路由策略选择模型；
+5. **技能** 查看能力清单与文件沙箱工具；
+6. **MCP** 添加 Streamable HTTP 服务地址与请求头，保存后编排启动时自动连接。
+
+> 本地模型建议：`ollama pull qwen2.5:7b`（对话）与 `ollama pull nomic-embed-text`（向量化）。仅使用在线模型时本地无需任何模型。
+
+## 部署
+
+### 生产构建
+
+```bash
+# 1. 编译 WASM
+cd go
+GOOS=js GOARCH=wasm go build -o ../web/public/main.wasm ./cmd/wasm
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" ../web/public/
+
+# 2. 构建静态资源
+cd ../web
+npm install
+npm run build
+```
+
+产物为 `web/dist/` 纯静态文件。**本地预览**（含全部代理）：`npm run preview`，访问 http://localhost:4173。
+
+静态托管到 Nginx / Caddy / OSS 时，需要把以下同源路径反向代理到对应服务，否则浏览器会受 CORS 限制：
+
+| 路径 | 上游 |
+|---|---|
+| `/api/ollama` | `http://127.0.0.1:11434` |
+| `/api/deepseek` | `https://api.deepseek.com` |
+| `/api/openai` | `https://api.openai.com` |
+| `/api/claude` | `https://api.anthropic.com` |
+| `/api/qwen` | `https://dashscope.aliyuncs.com/compatible-mode` |
+| `/api/glm` | `https://open.bigmodel.cn/api/paas/v4` |
+| `/api/moonshot` | `https://api.moonshot.cn` |
+| `/api/minimax` | `https://api.minimax.chat` |
+| `/api/mimo` | `https://api.xiaomimimo.com` |
+| `/api/search` | `https://cn.bing.com` |
+
+### Nginx 参考配置
+
+```nginx
+server {
+    listen 80;
+    root /var/www/tianling/dist;
+    index index.html;
+
+    location /api/ollama/ {
+        proxy_pass http://127.0.0.1:11434/;
+        proxy_buffering off;      # SSE 流式必需
+    }
+    location /api/deepseek/ {
+        proxy_pass https://api.deepseek.com/;
+        proxy_ssl_server_name on;
+        proxy_buffering off;
+    }
+    location /api/openai/ {
+        proxy_pass https://api.openai.com/;
+        proxy_buffering off;
+    }
+    location /api/claude/ {
+        proxy_pass https://api.anthropic.com/;
+        proxy_buffering off;
+    }
+    location /api/search/ {
+        proxy_pass https://cn.bing.com/;
+    }
+}
+```
+
+## 配置说明
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| 路由模式 | auto | 智能路由 / 仅本地 / 仅在线 |
+| 本地服务地址 | `/api/ollama` | Ollama 代理 |
+| 本地对话模型 | `qwen2.5:7b` | Ollama 模型名 |
+| 向量化模型 | `nomic-embed-text` | 留空使用哈希回退向量 |
+| 在线厂家 | deepseek | 九种预设或自定义 |
+| 在线服务地址 | `/api/deepseek` | 选厂家自动填充，可手改 |
+| 在线模型 | `deepseek-chat` | 可通过「刷新列表」从 `/v1/models` 拉取 |
+| API Key | 空 | 仅存浏览器 IndexedDB |
+| 搜索服务 | deepseek | DeepSeek 联网搜索 / Bing |
+| MCP 服务 | 空 | JSON 数组：`[{"name","url","headers"}]` |
+
+所有配置、知识库索引、会话与沙箱文件均保存在浏览器本地（IndexedDB，数据库 `tianling`），不上传任何服务器。
+
+## 路线图
+
+- [x] **M1** 项目骨架 + WASM 编译链 + 端云流式对话 + 本地 RAG
+- [x] **M2** PDF 解析 + 多会话管理
+- [x] **M3** 多智能体编排 + 活动流 + 工作记录
+- [x] **M4** 工具调用 / 技能 / MCP / 沙箱文件系统 / DeepSeek 联网搜索 / 多厂家在线推理
+- [x] **M4.5** 附件与图片输入 / 模型手动选择 / 语音输入 / 生成中断 / 编排会话记忆 / 工具删除确认 / 单元测试打底
+- [ ] **M5** 工作流录制固化 + 技能插件市场 + 沙箱文件在线预览
+
+## 安全与隐私说明
+
+- 文档、向量索引、会话、沙箱文件与 API Key 只存在于本机浏览器存储；
+- 对话与工具参数仅按路由决策发送给所选模型服务；
+- 沙箱为浏览器内虚拟文件系统，不读写操作系统文件，路径限制在沙箱根目录；
+- MCP 服务地址与请求头由用户自行填写，调用会直接发往该服务，请只接入可信服务；
+- 使用在线模型时，相关请求经同源代理直达厂家 API，天灵不设中转服务器。
+
+## 参考
+
+- [DeepSeek API · 网页搜索与抓取](https://api-docs.deepseek.com/zh-cn/guides/search/)
+- [DeepSeek Search API Reference](https://api-docs.deepseek.com/zh-cn/api/search/)
+- [Xiaomi MiMo 首次调用 API](https://mimo.mi.com/docs/zh-CN/quick-start/first-api-call)

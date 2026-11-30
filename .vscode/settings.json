@@ -1,0 +1,8 @@
+{
+  // 项目使用 Vue 3 <script setup> + Volar，关闭 Vetur 的校验，
+  // 避免其内置 TS 4.9 误报 "Module '*.vue' has no default export"
+  "vetur.validation.script": false,
+  "vetur.validation.template": false,
+  "vetur.validation.style": false,
+  "vetur.ignoreProjectWarning": true
+}

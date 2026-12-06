@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('__tlUpdate', {
 
 contextBridge.exposeInMainWorld('__tlHost', {
   available: true,
+  platform: process.platform,
   mode: () => ipcRenderer.invoke('host:mode:get'),
   setMode: (mode) => ipcRenderer.invoke('host:mode:set', mode),
   run: (op, args) => ipcRenderer.invoke('host:run', op, args),

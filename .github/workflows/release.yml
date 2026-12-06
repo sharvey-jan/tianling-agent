@@ -1,7 +1,7 @@
 name: Release Desktop
 
-# 推送 v* 标签即可自动构建 Windows 安装包并发布到 GitHub Releases。
-# 也可在 Actions 页面手动触发并填写版本号（会创建对应 v<version> 标签的 Release）。
+# 推送 v* 标签，或在 Actions 页面手动触发并填写版本号：
+# 三平台并行构建 → 统一创建 GitHub Release（Windows / macOS / Linux 资产）。
 on:
   push:
     tags:
@@ -21,100 +21,180 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: 计算版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          ver="${{ inputs.version }}"
+          if [ -z "$ver" ]; then ver="${GITHUB_REF_NAME#v}"; fi
+          if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "版本号格式不合法：$ver"; exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
   build-windows:
-    name: 构建并发布 Windows 安装包
+    name: Windows 安装包
+    needs: version
     runs-on: windows-latest
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: 校验工程结构
-        shell: pwsh
-        run: |
-          if (!(Test-Path go/cmd/wasm) -or !(Test-Path web/package.json) -or !(Test-Path desktop/package.json)) {
-            throw "仓库根目录缺少 go/、web/ 或 desktop/。请把完整工程（而不是仅 web 子目录）推送到仓库根目录。"
-          }
-
-      - name: CI 使用官方 Electron 源
-        shell: pwsh
-        run: if (Test-Path desktop/.npmrc) { Remove-Item desktop/.npmrc -Force }
-
-      - name: 安装 Go
-        uses: actions/setup-go@v5
+        shell: bash
+        run: test -f go/cmd/wasm/main.go && test -f web/package.json && test -f desktop/package.json
+      - uses: actions/setup-go@v5
         with:
           go-version: '1.22'
           cache: false
-
-      - name: 安装 Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: |
             web/package-lock.json
             desktop/package-lock.json
-
-      - name: 计算版本并写入 package.json
-        id: ver
-        shell: pwsh
+      - name: 使用官方 Electron 源
+        shell: bash
+        run: rm -f desktop/.npmrc
+      - name: 安装依赖
+        shell: bash
         run: |
-          $ver = "${{ inputs.version }}"
-          if ([string]::IsNullOrWhiteSpace($ver)) {
-            $ver = "${{ github.ref_name }}" -replace '^v', ''
-          }
-          if ($ver -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
-            throw "版本号格式不合法：$ver（示例：0.3.0 / 0.3.0-beta.1）"
-          }
-          Push-Location desktop
-          npm version $ver --no-git-tag-version --allow-same-version | Out-Null
-          Pop-Location
-          "version=$ver" >> $env:GITHUB_OUTPUT
-          "tag=v$ver" >> $env:GITHUB_OUTPUT
-
-      - name: 安装前端依赖
-        working-directory: web
-        run: npm ci --no-audit --no-fund
-
-      - name: 安装桌面依赖
+          (cd web && npm ci --no-audit --no-fund)
+          (cd desktop && npm ci --no-audit --no-fund)
+      - name: 写入发布版本
+        shell: bash
         working-directory: desktop
-        run: npm ci --no-audit --no-fund
-
-      - name: Go 单元测试
+        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - name: Go 单测
         working-directory: go
         run: go test ./internal/... -count=1
-
-      - name: 前端类型检查与单测
+      - name: 前端检查
         working-directory: web
         run: |
           npm run typecheck
           npm test
-
-      - name: 构建 WASM + 前端 + NSIS 安装包
+      - name: 构建 Windows 安装包
         working-directory: desktop
-        run: npm run dist
+        shell: bash
+        run: npm run dist:win
         env:
           GITHUB_ACTIONS: 'true'
-
-      - name: 上传构建产物（备份）
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: tianling-windows-${{ steps.ver.outputs.version }}
+          name: tianling-windows
+          if-no-files-found: error
           path: |
             desktop/release/TianLing-Setup-*.exe
             desktop/release/latest.yml
             desktop/release/*.blockmap
-          retention-days: 14
 
-      - name: 发布到 GitHub Releases
-        uses: softprops/action-gh-release@v2
+  build-macos:
+    name: macOS 安装包
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          go-version: '1.22'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - name: 使用官方 Electron 源
+        run: rm -f desktop/.npmrc
+      - name: 安装依赖
+        run: |
+          (cd web && npm ci --no-audit --no-fund)
+          (cd desktop && npm ci --no-audit --no-fund)
+      - name: 写入发布版本
+        working-directory: desktop
+        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - name: 构建 macOS 安装包（x64 + arm64）
+        working-directory: desktop
+        run: npm run dist:mac
+        env:
+          GITHUB_ACTIONS: 'true'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tianling-macos
+          if-no-files-found: error
+          path: |
+            desktop/release/TianLing-*-mac-*.dmg
+            desktop/release/TianLing-*-mac-*.zip
+            desktop/release/latest-mac.yml
+            desktop/release/*.blockmap
+
+  build-linux:
+    name: Linux 安装包
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - name: 使用官方 Electron 源
+        run: rm -f desktop/.npmrc
+      - name: 安装依赖
+        run: |
+          (cd web && npm ci --no-audit --no-fund)
+          (cd desktop && npm ci --no-audit --no-fund)
+      - name: 写入发布版本
+        working-directory: desktop
+        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - name: 构建 Linux 安装包（AppImage + deb）
+        working-directory: desktop
+        run: npm run dist:linux
+        env:
+          GITHUB_ACTIONS: 'true'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tianling-linux
+          if-no-files-found: error
+          path: |
+            desktop/release/TianLing-*-linux-*.AppImage
+            desktop/release/TianLing-*-linux-*.deb
+            desktop/release/latest-linux.yml
+            desktop/release/*.blockmap
+
+  publish:
+    name: 发布 GitHub Release
+    needs: [version, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tianling-*
+          merge-multiple: true
+          path: release-assets
+      - name: 列出待发布文件
+        run: ls -lah release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: 天灵 v${{ steps.ver.outputs.version }}
+          name: 天灵 v${{ needs.version.outputs.version }}
           generate_release_notes: true
-          prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
           fail_on_unmatched_files: true
-          files: |
-            desktop/release/TianLing-Setup-${{ steps.ver.outputs.version }}.exe
-            desktop/release/latest.yml
-            desktop/release/TianLing-Setup-${{ steps.ver.outputs.version }}.exe.blockmap
+          files: release-assets/*

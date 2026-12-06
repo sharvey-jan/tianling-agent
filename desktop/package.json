@@ -1,7 +1,7 @@
 {
   "name": "tianling-desktop",
   "productName": "天灵",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "天灵 · 端侧智能体办公助手 桌面客户端",
   "author": "TianLing",
@@ -15,12 +15,17 @@
     "prepare:wasm": "node scripts/build-wasm.js",
     "prepare:web": "npm run prepare:wasm && npm --prefix ../web run build && node scripts/copy-web.js",
     "start": "electron .",
-    "pack": "npm run prepare:web && node scripts/build-installer.js --win dir --publish never",
-    "dist": "npm run prepare:web && node scripts/build-installer.js --win nsis --publish never"
+    "pack": "npm run prepare:web && node scripts/build-installer.js --dir --publish never",
+    "dist": "npm run prepare:web && node scripts/build-installer.js --publish never",
+    "dist:win": "npm run prepare:web && node scripts/build-installer.js --win nsis --publish never",
+    "dist:mac": "npm run prepare:web && node scripts/build-installer.js --mac dmg zip --publish never",
+    "dist:linux": "npm run prepare:web && node scripts/build-installer.js --linux AppImage deb --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "http-proxy": "^1.18.1",
+    "http-proxy": "^1.18.1"
+  },
+  "optionalDependencies": {
     "uia-mcp": "^1.0.2"
   },
   "devDependencies": {
@@ -60,10 +65,6 @@
       {
         "from": "web-dist",
         "to": "web"
-      },
-      {
-        "from": "node_modules/uia-mcp",
-        "to": "uia-mcp"
       }
     ],
     "win": {
@@ -76,7 +77,56 @@
         }
       ],
       "icon": "build/icon.png",
-      "artifactName": "TianLing-Setup-${version}.${ext}"
+      "artifactName": "TianLing-Setup-${version}.${ext}",
+      "extraResources": [
+        {
+          "from": "node_modules/uia-mcp",
+          "to": "uia-mcp"
+        }
+      ]
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "artifactName": "TianLing-${version}-mac-${arch}.${ext}",
+      "identity": null,
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Office",
+      "icon": "build/icon.png",
+      "maintainer": "TianLing <tianling@users.noreply.github.com>",
+      "artifactName": "TianLing-${version}-linux-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

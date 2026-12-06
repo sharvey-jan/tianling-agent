@@ -380,6 +380,11 @@ function createHandler() {
 }
 
 function startMcpBridge() {
+  // 桌面操作 MCP 依赖 uia-mcp（Windows UI Automation），其他平台不启动
+  if (process.platform !== 'win32') {
+    console.log('[tianling-mcp] 当前平台不支持桌面操作 MCP，已跳过')
+    return Promise.resolve()
+  }
   if (server) return Promise.resolve()
   return new Promise((resolve, reject) => {
     server = http.createServer(createHandler())

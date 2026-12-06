@@ -239,7 +239,7 @@ async function pickHostMode(next: HostMode) {
       toast.info('已取消切换本机能力模式')
       return
     }
-    await syncDesktopMcp(applied !== 'off')
+    await syncDesktopMcp(applied !== 'off' && host.isWindows)
     toast.success(
       applied === 'off' ? '本机能力已关闭' : applied === 'ask' ? '已启用本机能力（需审批）' : '已启用完全控制',
     )
@@ -702,7 +702,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <div class="pane-head">
                 <h4>本机能力</h4>
                 <p class="hint">
-                  允许智能体执行 Windows 命令、读写真实文件，并通过内置 MCP 操作桌面。默认关闭，仅桌面客户端可用。
+                  允许智能体执行本机命令、读写真实文件；Windows 下还可通过内置 MCP 操作桌面。默认关闭，仅桌面客户端可用。
                 </p>
               </div>
               <div class="host-modes">
@@ -719,7 +719,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </button>
               </div>
               <p class="hint host-tip">
-                开启后会自动接入内置「Windows 桌面操作」MCP（仅工作模式加载）；关闭时自动移除该条目。
+                Windows 下开启后会自动接入内置「Windows 桌面操作」MCP（仅工作模式加载）；macOS / Linux 暂不支持桌面操作 MCP。
               </p>
               <ul class="privacy">
                 <li><b>命令</b>：PowerShell / CMD 执行，默认 30 秒超时，输出超限会截断。</li>

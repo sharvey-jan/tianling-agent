@@ -34,9 +34,9 @@ func hostTools(h HostCaller) []Tool {
 		&hostTool{
 			host: h,
 			op:   "command",
-			name: "win_shell",
-			desc: "在 Windows 本机执行 PowerShell 或 CMD 命令并返回输出。仅在用户开启「本机能力」后可用，" +
-				"执行前会请求用户审批；命令需要明确、可复现，避免交互式或长时间运行的程序。",
+			name: "shell_exec",
+			desc: "在用户本机执行 Shell 命令并返回输出（Windows 为 PowerShell/CMD，macOS/Linux 为 sh）。" +
+				"仅在用户开启「本机能力」后可用，执行前会请求审批；命令需要明确、可复现，避免交互式或长时间运行的程序。",
 			schema: `{"type":"object","properties":{` +
 				`"command":{"type":"string","description":"要执行的命令，例如 Get-ChildItem C:\\\\"} ,` +
 				`"shell":{"type":"string","enum":["powershell","cmd"],"description":"解释器，默认 powershell"},` +
@@ -44,7 +44,7 @@ func hostTools(h HostCaller) []Tool {
 				`"timeoutMs":{"type":"integer","description":"超时毫秒，默认 30000，最大 120000"}} ,` +
 				`"required":["command"]}`,
 			kind:    KindShell,
-			display: "Windows 命令",
+			display: "本机命令",
 		},
 		&hostTool{
 			host: h,

@@ -222,9 +222,9 @@ chmod +x start.sh
 
 > 本地模型建议：`ollama pull qwen2.5:7b`（对话）与 `ollama pull nomic-embed-text`（向量化）。仅使用在线模型时本地无需任何模型。
 
-## 桌面客户端（Windows）
+## 桌面客户端（Windows / macOS / Ubuntu）
 
-`desktop/` 是 Electron 桌面壳：内置静态资源服务与 `/api` 同源代理，终端用户无需安装 Go / Node，双击安装包即可使用。
+`desktop/` 是 Electron 桌面壳：内置静态资源服务与 `/api` 同源代理，终端用户无需安装 Go / Node，安装后即可使用。支持 Windows（NSIS）、macOS（dmg/zip，Intel + Apple Silicon）与 Ubuntu（AppImage/deb）。
 
 ```bash
 cd desktop
@@ -240,7 +240,8 @@ npm run dist          # 编译 WASM → 构建前端 → 打包 NSIS 安装包
 
 - 客户端固定监听 `127.0.0.1:17391`；会话、知识库、API Key 等 IndexedDB 数据按该 origin 保存在 `%APPDATA%\TianLing`，升级/重装不会丢失（卸载默认保留）。
 - 桌面端自动跳过 PWA Service Worker 注册，避免升级后命中旧缓存。
-- 安装包未做代码签名，Windows SmartScreen 可能提示“未知发布者”，选择“仍要运行”即可；如需消除提示需自备代码签名证书。
+- 安装包未做代码签名：Windows SmartScreen 可能提示“未知发布者”，macOS 首次打开需右键「打开」或执行 `xattr -dr com.apple.quarantine /Applications/天灵.app`；macOS 未签名时自动更新不可用（只提示下载），Linux AppImage 支持自动更新，deb 需手动升级。
+- 桌面操作 MCP（uia-mcp）仅 Windows 可用；macOS / Linux 上命令执行与真实文件工具不受影响。
 
 ### 自动构建与发布（GitHub Actions）
 

@@ -48,6 +48,8 @@ interface TianlingUpdateBridge {
 /** 桌面客户端注入的本机能力桥（浏览器环境不存在） */
 interface TianlingHostBridge {
   available: boolean
+  /** win32 / darwin / linux */
+  platform: string
   mode(): Promise<HostMode>
   setMode(mode: HostMode): Promise<HostMode>
   run(op: 'list' | 'read' | 'write' | 'search' | 'command', args: Record<string, unknown>): Promise<HostRunResult>

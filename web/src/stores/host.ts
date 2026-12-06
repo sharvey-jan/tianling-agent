@@ -7,6 +7,8 @@ import { ref } from 'vue'
 
 export const useHostStore = defineStore('host', () => {
   const supported = typeof window !== 'undefined' && !!window.__tlHost?.available
+  /** 桌面操作 MCP 仅 Windows（uia-mcp）可用 */
+  const isWindows = supported && window.__tlHost!.platform === 'win32'
   const mode = ref<HostMode>('off')
   const loaded = ref(!supported)
   /** 当前等待用户处理的审批请求（同一时间只显示一个） */
@@ -57,5 +59,5 @@ export const useHostStore = defineStore('host', () => {
     if (supported) await window.__tlHost!.resetSession()
   }
 
-  return { supported, mode, loaded, pending, desktopMcp, load, setMode, bindApprovals, reply, resetSession, syncKernel }
+  return { supported, isWindows, mode, loaded, pending, desktopMcp, load, setMode, bindApprovals, reply, resetSession, syncKernel }
 })

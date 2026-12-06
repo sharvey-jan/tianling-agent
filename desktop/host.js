@@ -10,8 +10,11 @@
 const { BrowserWindow, app, ipcMain } = require('electron')
 const fs = require('fs')
 const fsp = fs.promises
+const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
+
+const isWin = process.platform === 'win32'
 
 const MODES = new Set(['off', 'ask', 'full'])
 const MAX_COMMAND_OUTPUT = 64 * 1024
@@ -104,8 +107,10 @@ function resolvePath(input) {
   if (!raw) throw new Error('路径不能为空')
   if (raw.includes('\0')) throw new Error('路径包含非法字符')
   const p = path.resolve(raw)
-  if (/^\\\\[?.]\\/i.test(p) || /globalroot/i.test(p)) throw new Error('不支持设备路径')
-  if (/^\\\\/.test(p)) throw new Error('不支持网络共享（UNC）路径')
+  if (isWin) {
+    if (/^\\\\[?.]\\/i.test(p) || /globalroot/i.test(p)) throw new Error('不支持设备路径')
+    if (/^\\\\/.test(p)) throw new Error('不支持网络共享（UNC）路径')
+  }
   return p
 }
 
@@ -275,23 +280,36 @@ async function searchFiles(args) {
 function runCommand(args) {
   const command = String(args.command ?? '').trim()
   if (!command) return Promise.resolve(fail('命令不能为空'))
-  const useCmd = String(args.shell || 'powershell').toLowerCase() === 'cmd'
+  const useCmd = isWin && String(args.shell || 'powershell').toLowerCase() === 'cmd'
   const timeout = Math.min(120000, Math.max(1000, Number(args.timeoutMs) || 30000))
   let cwd
   try {
-    cwd = args.cwd ? resolvePath(args.cwd) : process.env.USERPROFILE || process.cwd()
+    cwd = args.cwd ? resolvePath(args.cwd) : os.homedir()
   } catch (e) {
     return Promise.resolve(fail(e.message))
   }
 
   return new Promise((resolve) => {
-    const child = useCmd
-      ? spawn('cmd.exe', ['/d', '/s', '/c', command], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-      : spawn(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
-          { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-        )
+    let child
+    if (!isWin) {
+      child = spawn('/bin/sh', ['-c', command], {
+        cwd,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } else if (useCmd) {
+      child = spawn('cmd.exe', ['/d', '/s', '/c', command], {
+        cwd,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } else {
+      child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+        { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+      )
+    }
 
     let stdout = ''
     let stderr = ''
@@ -334,9 +352,14 @@ function runCommand(args) {
     timer = setTimeout(() => {
       if (settled) return
       try {
-        spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+        if (isWin) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+        else process.kill(-child.pid, 'SIGKILL')
       } catch {
-        // 忽略杀进程失败
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // 忽略杀进程失败
+        }
       }
       finish(-1, `命令超时（${timeout}ms），已终止`)
     }, timeout)
@@ -345,7 +368,11 @@ function runCommand(args) {
 
 function approvalDetail(op, args) {
   if (op === 'command') {
-    const shell = String(args.shell || 'powershell').toLowerCase() === 'cmd' ? 'CMD' : 'PowerShell'
+    const shell = isWin
+      ? String(args.shell || 'powershell').toLowerCase() === 'cmd'
+        ? 'CMD'
+        : 'PowerShell'
+      : 'Shell'
     return `执行 ${shell} 命令：\n${clip(args.command, 500)}`
   }
   if (op === 'write') {

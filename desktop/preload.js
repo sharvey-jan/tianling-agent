@@ -1,0 +1,54 @@
+/**
+ * 沙箱渲染进程与本机能力主进程之间的最小桥。
+ * 只暴露受限方法，不暴露 ipcRenderer / require / Node 能力。
+ */
+const { contextBridge, ipcRenderer } = require('electron')
+
+const approvalListeners = new Set()
+ipcRenderer.on('host:approval', (_event, request) => {
+  for (const listener of approvalListeners) {
+    try {
+      listener(request)
+    } catch {
+      // 单个监听器异常不影响其他监听器
+    }
+  }
+})
+
+const updateListeners = new Set()
+ipcRenderer.on('update:status', (_event, state) => {
+  for (const listener of updateListeners) {
+    try {
+      listener(state)
+    } catch {
+      // 忽略单个监听器异常
+    }
+  }
+})
+
+contextBridge.exposeInMainWorld('__tlUpdate', {
+  available: true,
+  version: () => ipcRenderer.invoke('update:version'),
+  state: () => ipcRenderer.invoke('update:state'),
+  check: () => ipcRenderer.invoke('update:check'),
+  install: () => ipcRenderer.invoke('update:install'),
+  onStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    updateListeners.add(callback)
+    return () => updateListeners.delete(callback)
+  },
+})
+
+contextBridge.exposeInMainWorld('__tlHost', {
+  available: true,
+  mode: () => ipcRenderer.invoke('host:mode:get'),
+  setMode: (mode) => ipcRenderer.invoke('host:mode:set', mode),
+  run: (op, args) => ipcRenderer.invoke('host:run', op, args),
+  resetSession: () => ipcRenderer.invoke('host:reset-session'),
+  onApproval: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    approvalListeners.add(callback)
+    return () => approvalListeners.delete(callback)
+  },
+  replyApproval: (id, choice) => ipcRenderer.send('host:approval:reply', id, choice),
+})

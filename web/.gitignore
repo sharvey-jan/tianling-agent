@@ -1,0 +1,15 @@
+# Playwright 产物
+test-results/
+playwright-report/
+blob-report/
+
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 截图产物
+demo-screenshots/
+.screenshots/
+
+# 本地配置
+*.local

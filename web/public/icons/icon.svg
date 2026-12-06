@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- 朱砂印：圆角印底 + 白文「天」字 -->
+  <rect width="100" height="100" rx="22" fill="#c0351f"/>
+  <g stroke="#ffffff" stroke-width="9" stroke-linecap="round" fill="none">
+    <path d="M 21 32 H 79"/>
+    <path d="M 21 53 H 79"/>
+    <path d="M 56 53 C 52 67, 44 76, 29 85"/>
+    <path d="M 44 53 C 50 66, 59 75, 73 85"/>
+  </g>
+</svg>

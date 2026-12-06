@@ -1,0 +1,106 @@
+package tool
+
+import "fmt"
+
+// 桌面本机工具：命令执行与真实文件系统读写、查找。
+// 具体执行与审批在 Electron 主进程完成；Go 侧只负责声明与参数传递。
+// 浏览器环境 Options.Host 为 nil，这些工具不会被注册。
+
+type hostTool struct {
+	host    HostCaller
+	op      string
+	name    string
+	desc    string
+	schema  string
+	kind    Kind
+	display string
+}
+
+func (t *hostTool) Name() string        { return t.name }
+func (t *hostTool) Description() string { return t.desc }
+func (t *hostTool) Schema() string      { return t.schema }
+func (t *hostTool) Kind() Kind          { return t.kind }
+func (t *hostTool) Display() string     { return t.display }
+
+func (t *hostTool) Run(args map[string]any) (string, error) {
+	if t.host == nil {
+		return "", fmt.Errorf("本机能力仅在桌面客户端可用")
+	}
+	return t.host.Call(t.op, args)
+}
+
+func hostTools(h HostCaller) []Tool {
+	return []Tool{
+		&hostTool{
+			host: h,
+			op:   "command",
+			name: "win_shell",
+			desc: "在 Windows 本机执行 PowerShell 或 CMD 命令并返回输出。仅在用户开启「本机能力」后可用，" +
+				"执行前会请求用户审批；命令需要明确、可复现，避免交互式或长时间运行的程序。",
+			schema: `{"type":"object","properties":{` +
+				`"command":{"type":"string","description":"要执行的命令，例如 Get-ChildItem C:\\\\"} ,` +
+				`"shell":{"type":"string","enum":["powershell","cmd"],"description":"解释器，默认 powershell"},` +
+				`"cwd":{"type":"string","description":"工作目录（可选，绝对路径）"},` +
+				`"timeoutMs":{"type":"integer","description":"超时毫秒，默认 30000，最大 120000"}} ,` +
+				`"required":["command"]}`,
+			kind:    KindShell,
+			display: "Windows 命令",
+		},
+		&hostTool{
+			host: h,
+			op:   "list",
+			name: "pc_list_dir",
+			desc: "列出 Windows 本机真实目录内容（支持任意磁盘路径）。仅在用户开启「本机能力」后可用；" +
+				"「需审批」模式下会请求用户确认。只读，不会修改文件。",
+			schema: `{"type":"object","properties":{` +
+				`"path":{"type":"string","description":"绝对目录路径，例如 C:\\\\Users"},` +
+				`"depth":{"type":"integer","description":"递归深度 1-3，默认 1"}} ,` +
+				`"required":["path"]}`,
+			kind:    KindPC,
+			display: "本机目录",
+		},
+		&hostTool{
+			host: h,
+			op:   "read",
+			name: "pc_read_file",
+			desc: "读取 Windows 本机真实文本文件（最大 1MB，二进制不支持）。仅在用户开启「本机能力」后可用；" +
+				"「需审批」模式下会请求用户确认。",
+			schema: `{"type":"object","properties":{` +
+				`"path":{"type":"string","description":"文件绝对路径"},` +
+				`"maxBytes":{"type":"integer","description":"最多读取字节数，默认 204800"}} ,` +
+				`"required":["path"]}`,
+			kind:    KindPC,
+			display: "读取本机文件",
+		},
+		&hostTool{
+			host: h,
+			op:   "write",
+			name: "pc_write_file",
+			desc: "向 Windows 本机写入文本文件（覆盖，最大 5MB）。仅在用户开启「本机能力」后可用；" +
+				"「需审批」模式下会请求用户确认，「完全控制」模式下直接写入。",
+			schema: `{"type":"object","properties":{` +
+				`"path":{"type":"string","description":"文件绝对路径"},` +
+				`"content":{"type":"string","description":"要写入的文本内容"},` +
+				`"createDirs":{"type":"boolean","description":"是否自动创建父目录，默认 false"}} ,` +
+				`"required":["path","content"]}`,
+			kind:    KindPC,
+			display: "写入本机文件",
+		},
+		&hostTool{
+			host: h,
+			op:   "search",
+			name: "pc_search_files",
+			desc: "在 Windows 本机目录下按文件名或文件内容搜索（最多 5000 个文件 / 200 条结果）。" +
+				"仅在用户开启「本机能力」后可用；「需审批」模式下会请求用户确认。",
+			schema: `{"type":"object","properties":{` +
+				`"root":{"type":"string","description":"搜索根目录绝对路径"},` +
+				`"query":{"type":"string","description":"关键词（文件名或内容片段）"},` +
+				`"mode":{"type":"string","enum":["name","content"],"description":"搜索方式，默认 content"},` +
+				`"glob":{"type":"string","description":"可选文件名通配，如 *.go 或 *.md"},` +
+				`"limit":{"type":"integer","description":"最多返回条数，默认 50，最大 200"}} ,` +
+				`"required":["root","query"]}`,
+			kind:    KindPC,
+			display: "搜索本机文件",
+		},
+	}
+}

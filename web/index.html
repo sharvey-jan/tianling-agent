@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/png" href="/color-logo.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- 顶栏色跟随应用双主题；安装后的窗口色取 manifest 的 theme_color（朱砂） -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#c0351f" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#131314" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-title" content="天灵" />
+    <title>天灵 · 智能办公助手</title>
+    <script src="/wasm_exec.js"></script>
+    <script>
+      // 尽早设置主题，避免首帧闪烁（跟随系统，可用 ?theme=light|dark 覆盖）
+      ;(function () {
+        var forced = new URLSearchParams(location.search).get('theme')
+        var dark = forced === 'dark' || (!forced && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

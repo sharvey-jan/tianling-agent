@@ -1,0 +1,96 @@
+{
+  "name": "tianling-desktop",
+  "productName": "天灵",
+  "version": "0.2.1",
+  "private": true,
+  "description": "天灵 · 端侧智能体办公助手 桌面客户端",
+  "author": "TianLing",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sharvey-jan/tianling-agent.git"
+  },
+  "main": "main.js",
+  "scripts": {
+    "postinstall": "node scripts/ensure-electron.js",
+    "prepare:wasm": "node scripts/build-wasm.js",
+    "prepare:web": "npm run prepare:wasm && npm --prefix ../web run build && node scripts/copy-web.js",
+    "start": "electron .",
+    "pack": "npm run prepare:web && node scripts/build-installer.js --win dir --publish never",
+    "dist": "npm run prepare:web && node scripts/build-installer.js --win nsis --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "http-proxy": "^1.18.1",
+    "uia-mcp": "^1.0.2"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.tianling.desktop",
+    "productName": "天灵",
+    "asar": true,
+    "compression": "maximum",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "sharvey-jan",
+        "repo": "tianling-agent",
+        "releaseType": "release"
+      }
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "server.js",
+      "preload.js",
+      "host.js",
+      "mcp-bridge.js",
+      "updater.js",
+      "package.json",
+      "build/icon.png",
+      "node_modules/**/*",
+      "!node_modules/uia-mcp/**"
+    ],
+    "extraResources": [
+      {
+        "from": "web-dist",
+        "to": "web"
+      },
+      {
+        "from": "node_modules/uia-mcp",
+        "to": "uia-mcp"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "TianLing-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "天灵",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

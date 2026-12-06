@@ -1,0 +1,31 @@
+{
+  "name": "天灵 · 智能办公助手",
+  "short_name": "天灵",
+  "description": "端侧智能体办公助手：会话、知识库与技能均在本地，离线可用",
+  "lang": "zh-CN",
+  "display": "standalone",
+  "start_url": ".",
+  "scope": ".",
+  "theme_color": "#c0351f",
+  "background_color": "#f6f6f7",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

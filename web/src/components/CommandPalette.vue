@@ -56,7 +56,7 @@ const rows = computed<Row[]>(() => {
       title: '打开设置',
       sub: '推理通道、生成参数与扩展能力',
       run: () => {
-        settings.settingsOpen = true
+        settings.openSettings()
       },
     },
     { key: 'cmd-kb', kind: 'command', title: '打开知识库', sub: '本地文档检索与问答', run: () => emit('navigate', 'kb') },

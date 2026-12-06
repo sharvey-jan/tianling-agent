@@ -123,6 +123,7 @@ func main() {
 	setFn(obj, "orchestrate", a.jsOrchestrate)
 	setFn(obj, "ingestDoc", a.jsIngestDoc)
 	setFn(obj, "ingestText", a.jsIngestText)
+	setFn(obj, "extractDoc", a.jsExtractDoc)
 	setFn(obj, "ragSearch", a.jsRagSearch)
 	setFn(obj, "ragList", a.jsRagList)
 	setFn(obj, "ragDelete", a.jsRagDelete)
@@ -461,6 +462,29 @@ func (a *app) jsIngestDoc(this js.Value, args []js.Value) interface{} {
 			}
 			a.persistIndex()
 			raw, _ := json.Marshal(doc)
+			resolve.Invoke(js.ValueOf(string(raw)))
+		})
+		return js.Undefined()
+	})
+	return js.Global().Get("Promise").New(handler)
+}
+
+// jsExtractDoc 只解析文档文本、不写入知识库，供对话附件把 Office 文件内容注入上下文。
+func (a *app) jsExtractDoc(this js.Value, args []js.Value) interface{} {
+	name := args[0].String()
+	data := args[1]
+
+	handler := js.FuncOf(func(this js.Value, pargs []js.Value) interface{} {
+		resolve, reject := pargs[0], pargs[1]
+		runAsync(func() {
+			buf := make([]byte, data.Length())
+			js.CopyBytesToGo(buf, data)
+			text, err := doceng.Extract(name, buf)
+			if err != nil {
+				reject.Invoke(js.ValueOf(err.Error()))
+				return
+			}
+			raw, _ := json.Marshal(map[string]interface{}{"text": text, "chars": len([]rune(text))})
 			resolve.Invoke(js.ValueOf(string(raw)))
 		})
 		return js.Undefined()

@@ -43,7 +43,7 @@ const progress = () => (kb.ingestTotal ? Math.round((kb.ingestDone / kb.ingestTo
         <input v-model="kb.searchQuery" placeholder="检索本地知识库…" @keydown.enter="kb.search()" />
         <button :disabled="kb.searching" @click="kb.search()">检索</button>
       </div>
-      <input ref="fileInput" type="file" multiple accept=".txt,.md,.markdown,.csv,.tsv,.json,.log,.docx,.pdf" hidden @change="onFiles" />
+      <input ref="fileInput" type="file" multiple accept=".txt,.md,.markdown,.csv,.tsv,.json,.log,.docx,.xlsx,.xlsm,.pptx,.pdf" hidden @change="onFiles" />
       <button class="primary" :disabled="kb.ingesting || !settings.ready" @click="pickFiles">
         {{ kb.ingesting ? '索引中…' : '+ 添加文档' }}
       </button>
@@ -54,6 +54,9 @@ const progress = () => (kb.ingestTotal ? Math.round((kb.ingestDone / kb.ingestTo
       <div class="ingest-row">
         <span>{{ kb.ingestCurrent }}</span>
         <span class="muted">{{ kb.ingestDone }}/{{ kb.ingestTotal }}</span>
+        <button class="ghost ingest-cancel" type="button" @click="kb.cancelIngest()">
+          {{ kb.cancelRequested ? '正在取消…' : '取消' }}
+        </button>
       </div>
       <div class="progress-track"><div class="progress-fill" :style="{ width: progress() + '%' }" /></div>
     </div>
@@ -62,7 +65,8 @@ const progress = () => (kb.ingestTotal ? Math.round((kb.ingestDone / kb.ingestTo
       <div class="doc-list">
         <div v-if="!kb.docs.length" class="empty-tip">
           <p><b>知识库为空</b></p>
-          <p>添加 txt / md / csv / docx / pdf 文档，解析与索引全部在浏览器内完成，文件不会上传。</p>
+          <p>添加 txt / md / csv / docx / xlsx / pptx / pdf 文档，解析与索引全部在浏览器内完成，文件不会上传。</p>
+          <p class="muted">也可以先跳过，直接去对话里提问。</p>
         </div>
         <div v-for="d in kb.docs" :key="d.id" class="doc">
           <div class="doc-info">
@@ -99,7 +103,15 @@ const progress = () => (kb.ingestTotal ? Math.round((kb.ingestDone / kb.ingestTo
 .kb-head h2 { font-size: 18px; margin: 0; }
 .spacer { flex: 1; }
 .ingest { padding: 10px 26px; background: var(--jade-soft); }
-.ingest-row { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px; }
+.ingest-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; margin-bottom: 6px; }
+.ingest-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ingest-cancel { flex: 0 0 auto; padding: 2px 10px; min-height: 24px; font-size: 11.5px; }
 .muted { color: var(--text-2); }
 .kb-body { flex: 1; overflow-y: auto; padding: 20px 26px; display: grid; grid-template-columns: 1fr; gap: 18px; align-content: start; }
 .kb-body.has-results { grid-template-columns: 1fr 360px; }

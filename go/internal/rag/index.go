@@ -50,6 +50,8 @@ func NewIndex() *Index {
 const (
 	bm25K1 = 1.5
 	bm25B  = 0.75
+	// maxDocChars 单个文档入库的字符上限：超大文档会在 WASM 内存中占用过多空间。
+	maxDocChars = 2_000_000
 )
 
 func newID() string {
@@ -60,6 +62,10 @@ func newID() string {
 
 // AddDoc 加入文档并建立索引；embedder 可为 nil（纯 BM25）。
 func (ix *Index) AddDoc(name, text string, emb Embedder) (*Doc, error) {
+	chars := len([]rune(text))
+	if chars > maxDocChars {
+		return nil, fmt.Errorf("文档过长（%d 字符，上限 %d），请拆分后再导入", chars, maxDocChars)
+	}
 	id := newID()
 	chs := ChunkText(text, id, 0, 0)
 	if len(chs) == 0 {
@@ -86,7 +92,7 @@ func (ix *Index) AddDoc(name, text string, emb Embedder) (*Doc, error) {
 		ID:        id,
 		Name:      name,
 		Chunks:    len(chs),
-		Chars:     len([]rune(text)),
+		Chars:     chars,
 		CreatedAt: time.Now().Format(time.RFC3339),
 		Embedded:  embedded,
 	}
@@ -259,6 +265,14 @@ func (ix *Index) Search(query string, topK int, emb Embedder) []Hit {
 		}
 	}
 
+	// BM25 归一化基准只算一次，避免在候选循环里反复扫描全部得分（O(N²)）
+	maxBM25 := 0.0
+	for _, s := range scores {
+		if s > maxBM25 {
+			maxBM25 = s
+		}
+	}
+
 	hits := make([]Hit, 0, len(scores))
 	for i, s := range scores {
 		if s <= 0 && !hasVec {
@@ -266,7 +280,11 @@ func (ix *Index) Search(query string, topK int, emb Embedder) []Hit {
 		}
 		final := s
 		if hasVec && qvec != nil && ix.vectors[i] != nil {
-			final = 0.5*normalizeBM25(s, scores) + 0.5*float64(cosine(qvec, ix.vectors[i]))
+			norm := 0.0
+			if maxBM25 > 0 {
+				norm = s / maxBM25
+			}
+			final = 0.5*norm + 0.5*float64(cosine(qvec, ix.vectors[i]))
 		}
 		if final <= 0 {
 			continue
@@ -290,19 +308,6 @@ func maxF(a, b float64) float64 {
 		return a
 	}
 	return b
-}
-
-func normalizeBM25(s float64, all []float64) float64 {
-	mx := 0.0
-	for _, v := range all {
-		if v > mx {
-			mx = v
-		}
-	}
-	if mx <= 0 {
-		return 0
-	}
-	return s / mx
 }
 
 func cosine(a, b []float32) float32 {

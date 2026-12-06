@@ -297,7 +297,7 @@ const sessionTokens = computed<Record<string, number>>(() => {
             </svg>
             <span>用量统计</span>
           </button>
-          <button class="ghost side-setting" @click="settings.settingsOpen = true">⚙ 设置</button>
+          <button class="ghost side-setting" @click="settings.openSettings()">⚙ 设置</button>
         </div>
       </div>
     </aside>

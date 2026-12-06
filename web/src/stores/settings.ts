@@ -16,8 +16,15 @@ export const useSettingsStore = defineStore('settings', {
     bootError: '',
     config: null as LLMConfig | null,
     settingsOpen: false,
+    /** 打开设置时定位到的标签页（'route' | 'local' | 'cloud' …） */
+    settingsTab: 'route',
   }),
   actions: {
+    /** 打开设置，可直接跳到某个标签页（如引导卡片的「在线推理」）。 */
+    openSettings(tab = 'route') {
+      this.settingsTab = tab
+      this.settingsOpen = true
+    },
     async load() {
       const raw = api.getConfig()
       const rec = raw as unknown as ConfigRec

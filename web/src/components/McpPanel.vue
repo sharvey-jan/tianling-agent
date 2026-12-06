@@ -123,6 +123,7 @@ async function save() {
         <div v-if="!servers.length" class="empty">
           <p><b>还没有 MCP 服务</b></p>
           <p>添加支持 Streamable HTTP 的 MCP 服务地址，智能体就能调用它提供的工具。</p>
+          <p>不添加也能正常使用，需要更多工具时再来加。</p>
         </div>
 
         <button class="ghost add" @click="add">+ 添加 MCP 服务</button>

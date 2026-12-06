@@ -73,7 +73,8 @@ func (e *HashEmbedder) EmbedTexts(texts []string) ([][]float32, error) {
 		v := make([]float32, e.dim)
 		for _, tok := range tokenize(t) {
 			h := fnv32(tok)
-			v[int(h)%e.dim] += 1
+			// 先取模再转 int：WASM 下 int 为 32 位，直接 int(h) 可能溢出为负数
+			v[int(h%uint32(e.dim))] += 1
 		}
 		var norm float32
 		for _, x := range v {

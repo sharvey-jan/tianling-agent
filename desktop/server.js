@@ -78,6 +78,31 @@ proxy.on('error', (err, _req, res) => {
   res.end(JSON.stringify({ error: { message } }))
 })
 
+/**
+ * 动态 WebDAV 代理：目标地址由渲染层通过 X-WebDAV-Target 头传入。
+ * 浏览器直连 WebDAV 常被 CORS 拦截，桌面端统一经本地服务转发。
+ */
+function handleWebdavProxy(req, res) {
+  const raw = req.headers['x-webdav-target']
+  let target
+  try {
+    target = new URL(String(raw || ''))
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: { message: '缺少有效的 WebDAV 目标地址' } }))
+    return
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: { message: 'WebDAV 目标只支持 http/https' } }))
+    return
+  }
+  delete req.headers['x-webdav-target']
+  delete req.headers.host
+  req.url = target.pathname + target.search
+  proxy.web(req, res, { target: `${target.protocol}//${target.host}` })
+}
+
 function matchRule(rawUrl) {
   const pathname = rawUrl.split('?')[0]
   for (const rule of PROXY_RULES) {
@@ -174,6 +199,10 @@ function startServer({ port, webRoot }) {
   }
 
   const server = http.createServer((req, res) => {
+    if ((req.url || '').split('?')[0] === '/api/webdav') {
+      handleWebdavProxy(req, res)
+      return
+    }
     const rule = matchRule(req.url || '/')
     if (rule) {
       proxyRequest(req, res, rule)

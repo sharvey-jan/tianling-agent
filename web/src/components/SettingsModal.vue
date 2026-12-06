@@ -8,6 +8,12 @@ import { useUpdateStore } from '../stores/update'
 import { mergeDesktopMcp } from '../utils/hostMcp'
 import type { LLMConfig } from '../api/tianling'
 import { PROVIDER_PRESETS, type ProviderPreset } from '../utils/providers'
+import { probeOllama } from '../utils/ollama'
+import { applyTeamPack, buildTeamPack, decryptTeamPack, encryptTeamPack, packStats, type TeamPack } from '../utils/teamPack'
+import { downloadPack, isDesktopHost, remoteInfo, testWebdav, uploadPack, type WebDavConfig } from '../utils/webdav'
+import { decryptSecret, encryptSecret } from '../utils/secret'
+import { downloadBlob } from '../utils/export'
+import { formatBytes } from '../utils/format'
 import ConfirmDialog from './ConfirmDialog.vue'
 import {
   backupIO,
@@ -55,7 +61,7 @@ const tabs = [
   { id: 'backup', label: '数据与备份' },
   { id: 'privacy', label: '隐私与数据' },
 ]
-const active = ref('route')
+const active = ref(settings.settingsTab || 'route')
 const showKey = ref(false)
 
 /* ---- 模型列表 ---- */
@@ -106,10 +112,42 @@ async function loadModels(silent = false) {
 function selectTab(id: string) {
   active.value = id
   if (id === 'cloud' && !models.value.length) void loadModels(true)
+  if (id === 'local' && ollamaState.value === 'unknown') void checkOllama(true)
+  if (id === 'backup' && dav.baseUrl.trim()) void refreshRemote(true)
 }
 
 const localReady = computed(() => !!form.localModel.trim() && !!form.localBaseUrl.trim())
 const cloudReady = computed(() => !!form.cloudApiKey.trim() && !!form.cloudModel.trim())
+
+/* ---- 本机 Ollama 检测：不消耗 token，只访问本地接口，帮用户判断是否真的可用 ---- */
+const ollamaState = ref<'unknown' | 'checking' | 'ok' | 'fail'>('unknown')
+const ollamaModels = ref<string[]>([])
+async function checkOllama(silent = false) {
+  const base = form.localBaseUrl.trim()
+  if (!base) {
+    if (!silent) toast.error('请先填写本地服务地址')
+    return
+  }
+  ollamaState.value = 'checking'
+  try {
+    const names = await probeOllama(base, silent ? 2000 : 5000)
+    ollamaModels.value = names
+    ollamaState.value = 'ok'
+    if (silent) return
+    if (names.length) toast.success(`已连接本机 Ollama，找到 ${names.length} 个模型`)
+    else toast.info('已连接 Ollama，但还没有对话模型。先在终端执行 ollama pull qwen2.5:7b。')
+  } catch {
+    ollamaModels.value = []
+    ollamaState.value = 'fail'
+    if (!silent) toast.error('没检测到本机 Ollama。确认已安装并启动后重试；也可以先改用在线模型。')
+  }
+}
+const ollamaLabel = computed(() => {
+  if (ollamaState.value === 'ok') return ollamaModels.value.length ? `已连接 · ${ollamaModels.value.length} 个模型` : '已连接 · 无模型'
+  if (ollamaState.value === 'checking') return '检测中…'
+  if (ollamaState.value === 'fail') return '未检测到'
+  return '未检测'
+})
 
 const routeOptions = computed(() => [
   {
@@ -208,6 +246,10 @@ watch(
   () => settings.settingsOpen,
   (open) => {
     if (open) {
+      const tab = settings.settingsTab || 'route'
+      active.value = tab
+      if (tab === 'cloud' && !models.value.length) void loadModels(true)
+      if (tab === 'local' && ollamaState.value === 'unknown') void checkOllama(true)
       hostMode.value = host.mode
       void updates.load()
     }
@@ -370,6 +412,215 @@ async function doRestore() {
   }
 }
 
+/* ---- 团队协作：加密知识包 + WebDAV 同步 ---- */
+const DAV_STORE = 'tl:webdav'
+const DAV_FILE = 'tianling-team.tlpack'
+
+const packPassword = ref('')
+const packBusy = ref('')
+const packFileInput = ref<HTMLInputElement>()
+const pendingPack = ref<TeamPack | null>(null)
+const packOrigin = ref('')
+
+const dav = reactive<WebDavConfig>({ baseUrl: '', username: '', password: '', dir: 'tianling' })
+const davRemote = ref<{ size: number; modified: string } | null>(null)
+const davRemoteLoaded = ref(false)
+const davRemoteLabel = computed(() => {
+  if (!davRemoteLoaded.value) return '未检测'
+  const r = davRemote.value
+  if (!r) return '远端暂无知识包'
+  const d = r.modified ? new Date(r.modified) : null
+  const when =
+    d && !isNaN(d.getTime())
+      ? d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      : ''
+  return [formatBytes(r.size), when].filter(Boolean).join(' · ')
+})
+
+async function refreshRemote(silent = true) {
+  if (!dav.baseUrl.trim()) return
+  try {
+    davRemote.value = await remoteInfo(dav, DAV_FILE)
+    davRemoteLoaded.value = true
+  } catch (e) {
+    davRemoteLoaded.value = false
+    if (!silent) throw e
+  }
+}
+
+function requirePackPassword(): string | null {
+  const pw = packPassword.value.trim()
+  if (pw.length < 6) {
+    toast.error('请先填写至少 6 位的分享/同步口令')
+    return null
+  }
+  return pw
+}
+
+function requireDav(): boolean {
+  if (!/^https?:\/\//i.test(dav.baseUrl.trim())) {
+    toast.error('WebDAV 地址需以 http:// 或 https:// 开头')
+    return false
+  }
+  return true
+}
+
+function davError(e: unknown): string {
+  const msg = (e as Error)?.message || String(e)
+  if (/HTTP 401|HTTP 403|unauthorized|forbidden/i.test(msg)) {
+    return 'WebDAV 认证失败，请检查用户名与应用密码（部分网盘需使用应用专用密码）。'
+  }
+  if (!isDesktopHost() && /failed to fetch|networkerror|load failed|cors/i.test(msg)) {
+    return '浏览器受跨域限制，WebDAV 同步请使用桌面客户端；也可以用「导出/导入知识包」手动同步。'
+  }
+  return msg
+}
+
+async function saveDavConfig(silent = false) {
+  const password = dav.password ? await encryptSecret(dav.password) : ''
+  localStorage.setItem(
+    DAV_STORE,
+    JSON.stringify({ baseUrl: dav.baseUrl.trim(), username: dav.username, dir: dav.dir.trim() || 'tianling', password }),
+  )
+  if (!silent) toast.success('WebDAV 配置已保存')
+}
+
+async function loadDavConfig() {
+  try {
+    const raw = localStorage.getItem(DAV_STORE)
+    if (!raw) return
+    const obj = JSON.parse(raw) as { baseUrl?: string; username?: string; dir?: string; password?: string }
+    dav.baseUrl = obj.baseUrl || ''
+    dav.username = obj.username || ''
+    dav.dir = obj.dir || 'tianling'
+    dav.password = obj.password ? await decryptSecret(obj.password) : ''
+    if (dav.baseUrl.trim()) void refreshRemote(true)
+  } catch {
+    // 配置损坏时保持空白，用户可重新填写
+  }
+}
+
+async function exportPackFile() {
+  const pw = requirePackPassword()
+  if (!pw) return
+  packBusy.value = 'export'
+  try {
+    const pack = await buildTeamPack()
+    const s = packStats(pack)
+    if (!s.docs && !s.skills && !s.workflows) {
+      toast.info('当前还没有知识库、技能包或工作流可导出')
+      return
+    }
+    const text = await encryptTeamPack(pack, pw)
+    const date = new Date().toISOString().slice(0, 10)
+    downloadBlob(`tianling-team-${date}.tlpack`, new Blob([text], { type: 'application/json' }))
+    toast.success(`已导出：知识库 ${s.docs} 篇 · 技能 ${s.skills} 个 · 工作流 ${s.workflows} 个`)
+  } catch (e) {
+    toast.error('导出失败：' + ((e as Error)?.message || String(e)))
+  } finally {
+    packBusy.value = ''
+  }
+}
+
+async function onPackFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const pw = requirePackPassword()
+  if (!pw) return
+  packBusy.value = 'import'
+  try {
+    pendingPack.value = await decryptTeamPack(await file.text(), pw)
+    packOrigin.value = `文件「${file.name}」`
+  } catch (err) {
+    toast.error((err as Error)?.message || String(err))
+  } finally {
+    packBusy.value = ''
+  }
+}
+
+const packImportMsg = computed(() => {
+  const p = pendingPack.value
+  if (!p) return ''
+  const s = packStats(p)
+  return (
+    `来源：${packOrigin.value}。将用其中的知识库（${s.docs} 篇）、技能包（${s.skills} 个）、` +
+    `工作流（${s.workflows} 个）覆盖本地对应数据；会话、记忆、沙箱文件与 API Key 不受影响，完成后自动刷新页面。`
+  )
+})
+
+async function doImportPack() {
+  if (!pendingPack.value) return
+  try {
+    const n = await applyTeamPack(pendingPack.value)
+    toast.success(`已导入 ${n} 项数据，即将刷新页面`)
+    pendingPack.value = null
+    window.setTimeout(() => location.reload(), 600)
+  } catch (e) {
+    toast.error('导入失败：' + ((e as Error)?.message || String(e)))
+  }
+}
+
+async function davTest() {
+  if (!requireDav()) return
+  packBusy.value = 'dav-test'
+  try {
+    await testWebdav(dav)
+    await saveDavConfig(true)
+    await refreshRemote(true)
+    toast.success(davRemote.value ? 'WebDAV 连接正常，远端已有知识包' : 'WebDAV 连接正常，远端暂无知识包')
+  } catch (e) {
+    toast.error(davError(e))
+  } finally {
+    packBusy.value = ''
+  }
+}
+
+async function davUpload() {
+  const pw = requirePackPassword()
+  if (!pw || !requireDav()) return
+  packBusy.value = 'dav-up'
+  try {
+    await saveDavConfig(true)
+    const pack = await buildTeamPack()
+    const s = packStats(pack)
+    if (!s.docs && !s.skills && !s.workflows) {
+      toast.info('当前还没有可同步的知识库、技能包或工作流')
+      return
+    }
+    const text = await encryptTeamPack(pack, pw)
+    await uploadPack(dav, DAV_FILE, new Blob([text], { type: 'application/json' }))
+    await refreshRemote(true)
+    toast.success(`已上传：知识库 ${s.docs} 篇 · 技能 ${s.skills} 个 · 工作流 ${s.workflows} 个`)
+  } catch (e) {
+    toast.error(davError(e))
+  } finally {
+    packBusy.value = ''
+  }
+}
+
+async function davDownload() {
+  const pw = requirePackPassword()
+  if (!pw || !requireDav()) return
+  packBusy.value = 'dav-down'
+  try {
+    await saveDavConfig(true)
+    const blob = await downloadPack(dav, DAV_FILE)
+    if (!blob) {
+      toast.info('远端还没有知识包，请先点「上传到 WebDAV」')
+      return
+    }
+    pendingPack.value = await decryptTeamPack(await blob.text(), pw)
+    packOrigin.value = `WebDAV「${DAV_FILE}」`
+    await refreshRemote(true)
+  } catch (e) {
+    toast.error(davError(e))
+  } finally {
+    packBusy.value = ''
+  }
+}
+
 function fmtTime(iso: string) {
   if (!iso) return ''
   const d = new Date(iso)
@@ -381,6 +632,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 onMounted(() => {
   void memory.load()
+  void loadDavConfig()
   window.addEventListener('keydown', onKeydown)
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
@@ -441,10 +693,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <div class="pane-head row">
                 <div>
                   <h4>本地推理 · Ollama</h4>
-                  <p class="hint">数据不出本机；需要先启动 Ollama 并拉取对话模型。</p>
+                  <p class="hint">数据不出本机，也不需要 API Key；装好 Ollama 并拉取一个模型即可。</p>
                 </div>
-                <span :class="['chip', { ok: localReady }]">{{ localReady ? '已配置' : '未配置' }}</span>
+                <div class="pane-tools">
+                  <button type="button" class="mini" :disabled="ollamaState === 'checking'" @click="checkOllama()">
+                    {{ ollamaState === 'checking' ? '检测中…' : '检测本机' }}
+                  </button>
+                  <span :class="['chip', { ok: ollamaState === 'ok' }]">{{ ollamaLabel }}</span>
+                </div>
               </div>
+              <p class="hint small">
+                没有安装也没关系：先跳过，改用「在线推理」同样可以马上开始。
+              </p>
               <div class="fields">
                 <label class="field">
                   <span class="label">服务地址</span>
@@ -452,7 +712,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </label>
                 <label class="field">
                   <span class="label">对话模型</span>
-                  <input v-model="form.localModel" placeholder="qwen2.5:7b" />
+                  <input v-model="form.localModel" list="local-model-options" placeholder="qwen2.5:7b" />
+                  <datalist id="local-model-options">
+                    <option v-for="m in ollamaModels" :key="m" :value="m" />
+                  </datalist>
+                  <span class="field-hint" v-if="ollamaModels.length">检测到 {{ ollamaModels.length }} 个模型，可从列表选择</span>
                 </label>
                 <label class="field full">
                   <span class="label">向量化模型</span>
@@ -467,7 +731,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <div class="pane-head row">
                 <div>
                   <h4>在线推理</h4>
-                  <p class="hint">选择常见大模型厂家，会自动填入代理地址与默认模型，可再手动修改。</p>
+                  <p class="hint">选一个厂家、填入 API Key 就能用；Key 只保存在本机。地址与模型会自动填好，一般不用改。</p>
                 </div>
                 <span :class="['chip', { ok: cloudReady }]">{{ cloudReady ? '已配置' : '未配置' }}</span>
               </div>
@@ -695,6 +959,83 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 @confirm="doRestore"
                 @cancel="pendingImport = false"
               />
+
+              <div class="sub-head">
+                <h4>团队协作 · 加密知识包</h4>
+                <p class="hint">
+                  把知识库、技能包与工作流打包成加密文件，通过网盘或 WebDAV 与同事共享；不含会话、记忆、沙箱文件与 API Key。
+                </p>
+              </div>
+              <div class="fields">
+                <label class="field full">
+                  <span class="label">分享 / 同步口令</span>
+                  <input
+                    v-model="packPassword"
+                    type="password"
+                    placeholder="至少 6 位，双方使用同一口令"
+                    autocomplete="new-password"
+                  />
+                  <span class="field-hint">口令只用于本地加解密，不会上传；丢失后文件无法恢复。</span>
+                </label>
+              </div>
+              <div class="bk-actions">
+                <button type="button" class="bk-main" :disabled="!!packBusy" @click="exportPackFile">
+                  导出加密知识包
+                </button>
+                <button type="button" class="ghost" :disabled="!!packBusy" @click="packFileInput?.click()">
+                  导入知识包
+                </button>
+              </div>
+              <input
+                ref="packFileInput"
+                type="file"
+                accept=".tlpack,.json,application/json"
+                class="bk-file"
+                @change="onPackFile"
+              />
+
+              <div class="sub-head">
+                <h4>WebDAV 同步</h4>
+                <p class="hint">
+                  适合坚果云等 WebDAV 网盘，手动上传/恢复；建议在桌面客户端使用，浏览器可能受跨域限制。
+                </p>
+              </div>
+              <div class="fields">
+                <label class="field full">
+                  <span class="label">服务地址</span>
+                  <input v-model="dav.baseUrl" placeholder="https://dav.jianguoyun.com/dav" />
+                </label>
+                <label class="field">
+                  <span class="label">用户名</span>
+                  <input v-model="dav.username" autocomplete="username" />
+                </label>
+                <label class="field">
+                  <span class="label">密码 / 应用密码</span>
+                  <input v-model="dav.password" type="password" autocomplete="current-password" />
+                </label>
+                <label class="field full">
+                  <span class="label">远程目录</span>
+                  <input v-model="dav.dir" placeholder="tianling" />
+                </label>
+              </div>
+              <div class="bk-actions">
+                <button type="button" class="ghost" :disabled="!!packBusy" @click="davTest">检测连接</button>
+                <button type="button" class="ghost" :disabled="!!packBusy" @click="saveDavConfig()">保存配置</button>
+                <button type="button" :disabled="!!packBusy" @click="davUpload">上传到 WebDAV</button>
+                <button type="button" :disabled="!!packBusy" @click="davDownload">从远端恢复</button>
+              </div>
+              <p class="hint small">
+                远端文件：{{ DAV_FILE }} · {{ davRemoteLabel }}。上传会覆盖远端文件，恢复会覆盖本地知识库/技能包/工作流。
+              </p>
+
+              <ConfirmDialog
+                :open="!!pendingPack"
+                title="导入知识包"
+                :message="packImportMsg"
+                confirm-text="导入并覆盖"
+                @confirm="doImportPack"
+                @cancel="pendingPack = null"
+              />
             </section>
 
             <!-- 本机能力（仅桌面端） -->
@@ -881,6 +1222,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .pane { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 22px 24px; }
 .pane-head { margin-bottom: 14px; }
 .pane-head.row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pane-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 h4 { margin: 0 0 5px; font-size: 14px; color: var(--text); }
 .hint { margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
 .hint.small { margin-top: 12px; font-size: 12px; }
@@ -1162,6 +1504,8 @@ h4 { margin: 0 0 5px; font-size: 14px; color: var(--text); }
 .privacy b { color: var(--text); }
 
 /* 数据与备份 */
+.sub-head { margin: 28px 0 12px; padding-top: 20px; border-top: 1px dashed var(--border); }
+.sub-head h4 { margin-bottom: 4px; }
 .bk-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
 .bk-actions button { min-height: 36px; }
 .bk-main {

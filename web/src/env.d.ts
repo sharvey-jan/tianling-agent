@@ -73,6 +73,7 @@ interface Window {
     orchestrate(payload: string, onEvent: (evType: string, payload: string) => void): Promise<string>
     ingestDoc(name: string, data: Uint8Array): Promise<string>
     ingestText(name: string, text: string): Promise<string>
+    extractDoc(name: string, data: Uint8Array): Promise<string>
     ragSearch(query: string, topK?: number): Promise<string>
     ragList(): string
     ragDelete(id: string): boolean

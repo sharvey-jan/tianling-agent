@@ -21,6 +21,7 @@ import { isMarkdownPath, renderMarkdown } from '../utils/md'
 import { FULL_NAME } from '../config/app'
 import { highlightCodeBlocks } from '../utils/hl'
 import { providerName } from '../utils/providers'
+import { probeOllama } from '../utils/ollama'
 import { copyText, downloadBlob, downloadMarkdown, printPdf } from '../utils/export'
 import { downloadDocx, downloadXlsx } from '../utils/docgen'
 import { downloadPptx } from '../utils/deck'
@@ -93,7 +94,7 @@ function confirmClear() {
   chat.clearActive()
 }
 
-/* ---- 附件：图片与文本文档 ---- */
+/* ---- 附件：图片、文本与 Office / PDF 文档 ---- */
 const svg = (paths: string) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`
 const ICON_PAPERCLIP =
@@ -104,14 +105,21 @@ const ICON_PAUSE = '<line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2=
 const ICON_PLAY = '<polygon points="7 4 20 12 7 20 7 4"/>'
 const ICON_STOP = '<rect x="6" y="6" width="12" height="12" rx="2"/>'
 
-interface DocAttach { name: string; content: string }
+interface DocAttach { name: string; content: string; chars?: number; truncated?: boolean }
 const images = ref<string[]>([])
 const docs = ref<DocAttach[]>([])
+/** 正在解析的附件名：解析完成前不允许发送，避免附件被漏掉 */
+const reading = ref('')
 const fileInput = ref<HTMLInputElement>()
 const MAX_IMAGES = 4
+const MAX_DOCS = 4
 const MAX_IMG_BYTES = 4 * 1024 * 1024
 const MAX_DOC_BYTES = 120 * 1024
+const MAX_OFFICE_BYTES = 20 * 1024 * 1024
+/** 单个附件注入上下文的字符上限：再长就该放进知识库检索，避免一次对话消耗过多 token */
+const MAX_ATTACH_CHARS = 20000
 const TEXT_EXTS = ['txt', 'md', 'markdown', 'csv', 'json', 'log', 'xml', 'html', 'htm', 'yaml', 'yml', 'ini', 'conf', 'js', 'ts', 'jsx', 'tsx', 'py', 'go', 'java', 'c', 'cpp', 'h', 'rs', 'sql', 'sh']
+const OFFICE_EXTS = ['docx', 'xlsx', 'xlsm', 'pptx', 'pdf']
 
 function pickFiles() {
   fileInput.value?.click()
@@ -169,6 +177,29 @@ function warnIfNoVision() {
   }
 }
 
+/** 把解析结果加入附件列表；过长时截取前 MAX_ATTACH_CHARS 字并提示改用知识库。 */
+function pushDoc(name: string, text: string) {
+  if (docs.value.length >= MAX_DOCS) {
+    toast.error(`最多附带 ${MAX_DOCS} 个文档`)
+    return
+  }
+  const full = text.trim()
+  if (!full) {
+    toast.error(`「${name}」没有可读取的文字`)
+    return
+  }
+  const truncated = full.length > MAX_ATTACH_CHARS
+  docs.value.push({
+    name,
+    content: truncated ? full.slice(0, MAX_ATTACH_CHARS) : full,
+    chars: full.length,
+    truncated,
+  })
+  if (truncated) {
+    toast.info(`「${name}」较长，已截取前 ${MAX_ATTACH_CHARS / 10000} 万字；完整内容可放进知识库检索`)
+  }
+}
+
 async function onFiles(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
@@ -196,13 +227,30 @@ async function onFiles(e: Event) {
         toast.error(`文件「${f.name}」超过 120KB，已跳过`)
         continue
       }
-      const reader = new FileReader()
-      reader.onload = () => {
-        if (typeof reader.result === 'string') docs.value.push({ name: f.name, content: reader.result })
+      pushDoc(f.name, await f.text())
+    } else if (OFFICE_EXTS.includes(ext)) {
+      if (f.size > MAX_OFFICE_BYTES) {
+        toast.error(`文件「${f.name}」超过 20MB，请拆分后再发送`)
+        continue
       }
-      reader.readAsText(f)
+      reading.value = f.name
+      try {
+        if (ext === 'pdf') {
+          // 按需加载 pdf.js：避免把 1MB+ 的解析器打进首屏
+          const { extractPdfText } = await import('../utils/pdf')
+          pushDoc(f.name, await extractPdfText(f))
+        } else {
+          const buf = new Uint8Array(await f.arrayBuffer())
+          const { text } = await api.extractDoc(f.name, buf)
+          pushDoc(f.name, text)
+        }
+      } catch (err) {
+        toast.error(`「${f.name}」解析失败：${(err as Error)?.message || String(err)}`)
+      } finally {
+        reading.value = ''
+      }
     } else {
-      toast.error(`暂不支持发送「${f.name}」，仅支持图片与文本类文件`)
+      toast.error(`暂不支持发送「${f.name}」，支持图片、文本与 Word/Excel/PPT/PDF 文档`)
     }
   }
 }
@@ -336,8 +384,17 @@ function scrollToBottom() {
 function send() {
   const raw = input.value.trim()
   if (!raw || chat.sending || !settings.ready) return
+  if (reading.value) {
+    toast.info(`附件「${reading.value}」还在读取，请稍候再发送`)
+    return
+  }
   if (chat.deepMode && images.value.length) {
     toast.error('工作模式暂不支持图片附件，请切换到「对话」后发送')
+    return
+  }
+  if (!cloudConfigured.value && !localAvailable.value && !checkingLocal.value) {
+    toast.info('先配置一个模型再发送：可以用在线模型，也可以用本机的 Ollama。')
+    settings.openSettings('cloud')
     return
   }
   const refs = quotes.value
@@ -490,6 +547,7 @@ let offInsertText: (() => void) | null = null
 onMounted(() => {
   document.addEventListener('click', closeDownloadMenu)
   setupVoice()
+  void detectLocal()
   // 插件 chat.insert / insertText 动作写入输入框（submit 时直接发送）
   offInsertText = onInsertText((text, submit) => {
     input.value = text
@@ -524,6 +582,39 @@ const examplesDeep = [
 function useExample(q: string) {
   input.value = q
 }
+
+/* ---- 首次上手：没有在线 Key 时，静默探测本机 Ollama（只访问本地接口，不消耗 token） ---- */
+const cloudConfigured = computed(() => !!settings.config?.cloudApiKey?.trim())
+const localAvailable = ref(false)
+/** Ollama 能连上，但可能还没有拉取任何模型 */
+const localReachable = ref(false)
+const checkingLocal = ref(false)
+const needsSetup = computed(() => !cloudConfigured.value && !localAvailable.value)
+async function detectLocal() {
+  const base = settings.config?.localBaseUrl
+  if (!base || cloudConfigured.value) {
+    localAvailable.value = false
+    localReachable.value = false
+    return
+  }
+  checkingLocal.value = true
+  try {
+    localAvailable.value = (await probeOllama(base, 2000)).length > 0
+    localReachable.value = true
+  } catch {
+    localAvailable.value = false
+    localReachable.value = false
+  } finally {
+    checkingLocal.value = false
+  }
+}
+function openSetup(tab: 'cloud' | 'local') {
+  settings.openSettings(tab)
+}
+watch(
+  () => [settings.config?.cloudApiKey, settings.config?.localBaseUrl],
+  () => void detectLocal(),
+)
 function providerLabel(p?: string) {
   if (p === 'ollama') return '本地 Ollama'
   if (p === 'deepseek') return `${providerName(settings.config?.cloudProvider)} · 云端`
@@ -938,7 +1029,23 @@ function fmtTime(iso: string) {
         </h1>
         <p class="hero-sub">
           <template v-if="chat.deepMode">Planner 规划 → Worker 执行 → Critic 评审修订，产出可直接使用的文档。</template>
+          <template v-else>文档与数据留在本机，可以问我，也可以让我直接动手。</template>
         </p>
+
+        <div v-if="needsSetup && !checkingLocal" class="setup-card rise-in">
+          <p class="setup-title">先选一个模型，就能开始</p>
+          <p class="setup-desc">二选一即可，配置只保存在本机。</p>
+          <div class="setup-actions">
+            <button type="button" class="primary" @click="openSetup('cloud')">用在线模型（推荐）</button>
+            <button type="button" class="ghost" @click="openSetup('local')">用本机模型（免费）</button>
+          </div>
+          <p class="setup-note">
+            <template v-if="localReachable">检测到 Ollama，但还没有模型：先在终端执行 ollama pull qwen2.5:7b，或改用在线模型。</template>
+            <template v-else>在线模型需要自备 API Key；不想申请 Key，装个 Ollama 即可。</template>
+          </p>
+        </div>
+        <p v-else-if="localAvailable && !cloudConfigured" class="setup-ok">已检测到本机 Ollama，可以直接开始。</p>
+
         <div class="examples">
           <button v-for="(q, i) in (chat.deepMode ? examplesDeep : examples)" :key="q"
                   class="example-chip rise-in" :style="{ animationDelay: 60 + i * 60 + 'ms' }"
@@ -1083,15 +1190,22 @@ function fmtTime(iso: string) {
             <span class="quote-x" @click.stop="removeQuote(q.token)">✕</span>
           </button>
         </div>
-        <div v-if="images.length || docs.length" class="attach-bar">
+        <div v-if="images.length || docs.length || reading" class="attach-bar">
           <span v-for="(img, i) in images" :key="`img-${i}`" class="img-chip">
             <img :src="img" alt="待发送图片" />
             <button type="button" class="chip-x" title="移除" @click="removeImage(i)">✕</button>
           </span>
-          <span v-for="(d, i) in docs" :key="`doc-${i}`" class="doc-chip" :title="d.name">
+          <span
+            v-for="(d, i) in docs"
+            :key="`doc-${i}`"
+            class="doc-chip"
+            :title="`${d.name}${d.chars ? ` · ${d.chars} 字` : ''}${d.truncated ? `（已截取前 ${MAX_ATTACH_CHARS / 10000} 万字）` : ''}`"
+          >
             <span class="doc-name">{{ d.name }}</span>
+            <span v-if="d.truncated" class="doc-note">节选</span>
             <button type="button" class="chip-x" title="移除" @click="removeDoc(i)">✕</button>
           </span>
+          <span v-if="reading" class="doc-chip reading">正在读取 {{ reading }}…</span>
         </div>
         <textarea
           ref="composerEl"
@@ -1147,7 +1261,7 @@ function fmtTime(iso: string) {
               </div>
             </div>
             <input ref="fileInput" type="file" multiple hidden
-                   accept="image/*,.txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.js,.ts,.jsx,.tsx,.py,.go,.java,.c,.cpp,.h,.rs,.sql,.sh"
+                   accept="image/*,.txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.js,.ts,.jsx,.tsx,.py,.go,.java,.c,.cpp,.h,.rs,.sql,.sh,.docx,.xlsx,.xlsm,.pptx,.pdf"
                    @change="onFiles" />
             <button
               v-for="a in plugins.composerActions"
@@ -2013,6 +2127,24 @@ function fmtTime(iso: string) {
 }
 .seal-text { color: var(--seal); }
 .hero-sub { color: var(--text-2); font-size: 14.5px; margin: 0 0 26px; }
+
+/* 首次上手引导：只在没有可用模型时出现，配置完成后自动消失 */
+.setup-card {
+  margin: 0 auto 22px;
+  max-width: 460px;
+  padding: 16px 18px 14px;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+}
+.setup-title { margin: 0 0 4px; font-size: 15px; color: var(--text); font-weight: 600; }
+.setup-desc { margin: 0 0 12px; font-size: 12.5px; color: var(--text-2); }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.setup-note { margin: 10px 0 0; font-size: 11.5px; color: var(--text-2); line-height: 1.6; }
+.setup-ok { margin: -10px 0 20px; font-size: 12.5px; color: var(--jade-text); }
+
 .examples { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
 .example-chip {
   background: var(--panel);
@@ -2173,6 +2305,15 @@ function fmtTime(iso: string) {
   flex: 0 0 auto;
 }
 .doc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-note {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--seal-text);
+  background: var(--seal-soft);
+}
+.doc-chip.reading { color: var(--text-2); font-style: italic; }
 .chip-x {
   position: absolute;
   top: 1px;

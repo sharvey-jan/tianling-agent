@@ -240,6 +240,9 @@ export const api = {
     kernel().ingestDoc(name, data).then((r) => JSON.parse(r)),
   ingestText: (name: string, text: string): Promise<KbDoc> =>
     kernel().ingestText(name, text).then((r) => JSON.parse(r)),
+  /** 只解析文档文本（不写入知识库），供对话附件使用 */
+  extractDoc: (name: string, data: Uint8Array): Promise<{ text: string; chars: number }> =>
+    kernel().extractDoc(name, data).then((r) => JSON.parse(r)),
   ragSearch: (query: string, topK = 5): Promise<RagHit[]> =>
     kernel().ragSearch(query, topK).then((r) => JSON.parse(r)),
   ragList: (): KbDoc[] => JSON.parse(kernel().ragList()),

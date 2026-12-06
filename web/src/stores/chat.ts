@@ -13,6 +13,7 @@ import { usePlanReviewStore } from './planReview'
 import { useSkillPackStore } from './skillpacks'
 import { useMemoryStore, parseMemoryExtract } from './memory'
 import { useHostStore } from './host'
+import { friendlyError } from '../utils/errors'
 import { kvGet, kvSet } from '../wasm/idb'
 
 export interface ChatItem extends ChatMessage {
@@ -340,7 +341,12 @@ export const useChatStore = defineStore('chat', {
           if (out.result.usage) reply.usage = out.result.usage
         }
         if (out.error) {
-          toast.error(out.error)
+          // 主动停止产生的 error 不当作失败提示（看门狗超时已单独提示过）
+          if (aborted) {
+            if (!timedOut) toast.success('已停止生成')
+          } else {
+            toast.error(friendlyError(out.error))
+          }
         }
       } catch (e) {
         if (aborted && !timedOut) {
@@ -348,8 +354,8 @@ export const useChatStore = defineStore('chat', {
           toast.success('已停止生成')
         } else if (!aborted) {
           reply.failed = true
-          reply.content = reply.content || String((e as Error).message || e)
-          toast.error((e as Error).message || String(e))
+          reply.content = reply.content || friendlyError(e)
+          toast.error(friendlyError(e))
         }
       } finally {
         watchdog.stop()
@@ -549,7 +555,7 @@ export const useChatStore = defineStore('chat', {
                 detail: ev.payload.message,
                 status: 'failed',
               })
-              toast.error(ev.payload.message)
+              toast.error(friendlyError(ev.payload.message))
               break
             }
           }
@@ -581,8 +587,8 @@ export const useChatStore = defineStore('chat', {
           if (a.status === 'running') a.status = 'failed'
         }
         reply.failed = true
-        reply.content = reply.content || msg
-        toast.error(msg)
+        reply.content = reply.content || friendlyError(msg)
+        toast.error(friendlyError(msg))
       } finally {
         watchdog.stop()
         if (stopDeep === hook) stopDeep = null
@@ -734,7 +740,7 @@ export const useChatStore = defineStore('chat', {
                 if (a.status === 'running') a.status = 'failed'
               }
               upsertActivity(orch, { id: 'error', kind: 'error', title: '执行出错', detail: ev.payload.message, status: 'failed' })
-              toast.error(ev.payload.message)
+              toast.error(friendlyError(ev.payload.message))
               break
             }
           }
@@ -772,7 +778,7 @@ export const useChatStore = defineStore('chat', {
           if (a.status === 'running') a.status = 'failed'
         }
         // error 事件已 toast 过则不重复提示
-        if (!errTold) toast.error((e as Error).message || String(e))
+        if (!errTold) toast.error(friendlyError(e))
       } finally {
         if (stopDeep === hook) stopDeep = null
         replyItem.streaming = false

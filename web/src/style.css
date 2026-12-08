@@ -95,6 +95,203 @@
   --side-border: #202023;
 }
 
+/* ============================================================
+   皮肤（data-skin）：只改强调色与底色，明暗仍由 data-theme 控制
+   浅色皮肤块在后，深色皮肤块特异性更高，保证两种模式都正确
+   ============================================================ */
+
+/* 青瓷 */
+:root[data-skin='celadon'] {
+  --bg: #f4f7f6;
+  --panel: #ffffff;
+  --panel-2: #edf2f0;
+  --border: #e4ebe8;
+  --border-strong: #d2ddd8;
+  --seal: #2f7d6d;
+  --seal-strong: #246356;
+  --seal-soft: #e2f0ec;
+  --seal-text: #1f6153;
+  --side-bg: #eef3f1;
+  --side-bg-2: #f6f9f8;
+  --side-fg: #566662;
+  --side-muted: #85938f;
+  --side-title: #1c2a26;
+  --side-hover: rgba(20, 60, 52, 0.05);
+  --side-active-bg: rgba(47, 125, 109, 0.1);
+  --side-active-fg: #1f6153;
+  --side-active-bar: #2f7d6d;
+  --side-border: #e1e9e6;
+  --bg-wash: radial-gradient(1200px 600px at 76% -12%, rgba(47, 125, 109, 0.06), transparent 62%),
+             radial-gradient(900px 500px at -10% 110%, rgba(154, 120, 60, 0.035), transparent 58%);
+}
+:root[data-theme='dark'][data-skin='celadon'] {
+  --bg: #101514;
+  --panel: #181e1c;
+  --panel-2: #202724;
+  --border: #2a332f;
+  --border-strong: #3a4541;
+  --seal: #6cc3ae;
+  --seal-strong: #86d4c1;
+  --seal-soft: #16332d;
+  --seal-text: #a6e4d5;
+  --side-bg: #0c1110;
+  --side-bg-2: #111716;
+  --side-fg: #9aa6a2;
+  --side-muted: #74807c;
+  --side-title: #eef4f2;
+  --side-hover: rgba(255, 255, 255, 0.055);
+  --side-active-bg: rgba(108, 195, 174, 0.16);
+  --side-active-fg: #b7eadf;
+  --side-active-bar: #6cc3ae;
+  --side-border: #1c2422;
+  --bg-wash: radial-gradient(1200px 620px at 80% -12%, rgba(108, 195, 174, 0.07), transparent 62%),
+             radial-gradient(900px 520px at -8% 112%, rgba(154, 120, 60, 0.04), transparent 58%);
+}
+
+/* 黛蓝 */
+:root[data-skin='indigo'] {
+  --bg: #f4f6fa;
+  --panel: #ffffff;
+  --panel-2: #ecf0f7;
+  --border: #e3e8f1;
+  --border-strong: #d1d9e7;
+  --seal: #2f5f9e;
+  --seal-strong: #244a80;
+  --seal-soft: #e5edf9;
+  --seal-text: #264e86;
+  --side-bg: #edf1f7;
+  --side-bg-2: #f6f8fb;
+  --side-fg: #5a6578;
+  --side-muted: #8791a3;
+  --side-title: #1b2230;
+  --side-hover: rgba(20, 40, 70, 0.05);
+  --side-active-bg: rgba(47, 95, 158, 0.1);
+  --side-active-fg: #264e86;
+  --side-active-bar: #2f5f9e;
+  --side-border: #dfe6f0;
+  --bg-wash: radial-gradient(1200px 600px at 76% -12%, rgba(47, 95, 158, 0.06), transparent 62%),
+             radial-gradient(900px 500px at -10% 110%, rgba(60, 170, 190, 0.035), transparent 58%);
+}
+:root[data-theme='dark'][data-skin='indigo'] {
+  --bg: #0f1218;
+  --panel: #171b23;
+  --panel-2: #1f242e;
+  --border: #282e3a;
+  --border-strong: #39414f;
+  --seal: #7aa7e8;
+  --seal-strong: #93b8ec;
+  --seal-soft: #1a2740;
+  --seal-text: #b3cdff;
+  --side-bg: #0b0e14;
+  --side-bg-2: #10141b;
+  --side-fg: #99a3b5;
+  --side-muted: #737d8f;
+  --side-title: #eef1f7;
+  --side-hover: rgba(255, 255, 255, 0.055);
+  --side-active-bg: rgba(122, 167, 232, 0.16);
+  --side-active-fg: #c2d7ff;
+  --side-active-bar: #7aa7e8;
+  --side-border: #1b202a;
+  --bg-wash: radial-gradient(1200px 620px at 80% -12%, rgba(122, 167, 232, 0.08), transparent 62%),
+             radial-gradient(900px 520px at -8% 112%, rgba(60, 170, 190, 0.05), transparent 58%);
+}
+
+/* 鎏金 */
+:root[data-skin='gold'] {
+  --bg: #faf7f1;
+  --panel: #ffffff;
+  --panel-2: #f4eee3;
+  --border: #eee6d8;
+  --border-strong: #ddd0ba;
+  --seal: #9a6b16;
+  --seal-strong: #7d5410;
+  --seal-soft: #f8efd9;
+  --seal-text: #7a5411;
+  --side-bg: #f4efe6;
+  --side-bg-2: #faf7f1;
+  --side-fg: #6a604f;
+  --side-muted: #958972;
+  --side-title: #2a2418;
+  --side-hover: rgba(70, 50, 10, 0.05);
+  --side-active-bg: rgba(154, 107, 22, 0.1);
+  --side-active-fg: #7a5411;
+  --side-active-bar: #9a6b16;
+  --side-border: #ece3d5;
+  --bg-wash: radial-gradient(1200px 600px at 76% -12%, rgba(154, 107, 22, 0.06), transparent 62%),
+             radial-gradient(900px 500px at -10% 110%, rgba(200, 120, 60, 0.035), transparent 58%);
+}
+:root[data-theme='dark'][data-skin='gold'] {
+  --bg: #14120e;
+  --panel: #1d1a15;
+  --panel-2: #26221b;
+  --border: #2f2a21;
+  --border-strong: #423a2d;
+  --seal: #d9a94a;
+  --seal-strong: #e6bc68;
+  --seal-soft: #332810;
+  --seal-text: #f0cf8a;
+  --side-bg: #0f0d0a;
+  --side-bg-2: #15120e;
+  --side-fg: #a59d8e;
+  --side-muted: #80786a;
+  --side-title: #f4f0e8;
+  --side-hover: rgba(255, 255, 255, 0.055);
+  --side-active-bg: rgba(217, 169, 74, 0.16);
+  --side-active-fg: #f0cf8a;
+  --side-active-bar: #d9a94a;
+  --side-border: #221e17;
+  --bg-wash: radial-gradient(1200px 620px at 80% -12%, rgba(217, 169, 74, 0.08), transparent 62%),
+             radial-gradient(900px 520px at -8% 112%, rgba(200, 120, 60, 0.05), transparent 58%);
+}
+
+/* 藕荷 */
+:root[data-skin='mauve'] {
+  --bg: #f8f5f8;
+  --panel: #ffffff;
+  --panel-2: #f2ecf1;
+  --border: #ece4ea;
+  --border-strong: #dccfd8;
+  --seal: #8a5b87;
+  --seal-strong: #70466d;
+  --seal-soft: #f3e9f2;
+  --seal-text: #6f456c;
+  --side-bg: #f3eef2;
+  --side-bg-2: #f9f6f8;
+  --side-fg: #675a66;
+  --side-muted: #91848f;
+  --side-title: #2a2029;
+  --side-hover: rgba(60, 20, 55, 0.05);
+  --side-active-bg: rgba(138, 91, 135, 0.1);
+  --side-active-fg: #6f456c;
+  --side-active-bar: #8a5b87;
+  --side-border: #eae1e7;
+  --bg-wash: radial-gradient(1200px 600px at 76% -12%, rgba(138, 91, 135, 0.06), transparent 62%),
+             radial-gradient(900px 500px at -10% 110%, rgba(200, 110, 150, 0.035), transparent 58%);
+}
+:root[data-theme='dark'][data-skin='mauve'] {
+  --bg: #141015;
+  --panel: #1c171e;
+  --panel-2: #251f28;
+  --border: #2e2732;
+  --border-strong: #403746;
+  --seal: #c98fc4;
+  --seal-strong: #dda9d8;
+  --seal-soft: #332030;
+  --seal-text: #ecc7e8;
+  --side-bg: #0f0b10;
+  --side-bg-2: #151016;
+  --side-fg: #a79aa9;
+  --side-muted: #817582;
+  --side-title: #f5f0f5;
+  --side-hover: rgba(255, 255, 255, 0.055);
+  --side-active-bg: rgba(201, 143, 196, 0.16);
+  --side-active-fg: #ecc7e8;
+  --side-active-bar: #c98fc4;
+  --side-border: #211a23;
+  --bg-wash: radial-gradient(1200px 620px at 80% -12%, rgba(201, 143, 196, 0.08), transparent 62%),
+             radial-gradient(900px 520px at -8% 112%, rgba(200, 110, 150, 0.05), transparent 58%);
+}
+
 * { box-sizing: border-box; }
 
 html, body, #app {

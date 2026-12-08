@@ -14,11 +14,24 @@
     <title>天灵 · 智能办公助手</title>
     <script src="/wasm_exec.js"></script>
     <script>
-      // 尽早设置主题，避免首帧闪烁（跟随系统，可用 ?theme=light|dark 覆盖）
+      // 尽早设置主题与皮肤，避免首帧闪烁（可用 ?theme=light|dark 覆盖明暗）
       ;(function () {
-        var forced = new URLSearchParams(location.search).get('theme')
-        var dark = forced === 'dark' || (!forced && matchMedia('(prefers-color-scheme: dark)').matches)
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        try {
+          var forced = new URLSearchParams(location.search).get('theme')
+          var mode = localStorage.getItem('tl:theme-mode') || 'system'
+          var dark =
+            forced === 'dark' ||
+            (forced !== 'light' &&
+              (mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)))
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+
+          var skins = ['ink', 'celadon', 'indigo', 'gold', 'mauve']
+          var skin = localStorage.getItem('tl:skin')
+          document.documentElement.dataset.skin = skins.indexOf(skin) >= 0 ? skin : 'ink'
+        } catch (e) {
+          document.documentElement.dataset.theme = 'light'
+          document.documentElement.dataset.skin = 'ink'
+        }
       })()
     </script>
   </head>

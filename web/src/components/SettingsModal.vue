@@ -14,6 +14,8 @@ import { downloadPack, isDesktopHost, remoteInfo, testWebdav, uploadPack, type W
 import { decryptSecret, encryptSecret } from '../utils/secret'
 import { downloadBlob } from '../utils/export'
 import { formatBytes } from '../utils/format'
+import { SKINS } from '../config/skins'
+import { setSkin, setThemeMode, skin, themeMode } from '../utils/theme'
 import ConfirmDialog from './ConfirmDialog.vue'
 import {
   backupIO,
@@ -51,6 +53,7 @@ const form = reactive<LLMConfig>(JSON.parse(JSON.stringify(settings.config ?? DE
 
 const tabs = [
   { id: 'route', label: '路由与通道' },
+  { id: 'appearance', label: '外观' },
   { id: 'local', label: '本地推理' },
   { id: 'cloud', label: '在线推理' },
   { id: 'generate', label: '生成参数' },
@@ -63,6 +66,12 @@ const tabs = [
 ]
 const active = ref(settings.settingsTab || 'route')
 const showKey = ref(false)
+
+const modeOptions = [
+  { id: 'system' as const, label: '跟随系统' },
+  { id: 'light' as const, label: '浅色' },
+  { id: 'dark' as const, label: '深色' },
+]
 
 /* ---- 模型列表 ---- */
 const models = ref<string[]>([])
@@ -688,6 +697,49 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <p class="hint small">本地未安装模型时，智能路由会自动降级到云端。</p>
             </section>
 
+            <!-- 外观 -->
+            <section v-show="active === 'appearance'">
+              <div class="pane-head">
+                <h4>外观</h4>
+                <p class="hint">选择后立即生效并记住；皮肤只改变强调色与底色，不影响数据，深色 / 浅色可与任意皮肤组合。</p>
+              </div>
+              <div class="appearance-group">
+                <span class="label">明暗模式</span>
+                <div class="appearance-modes">
+                  <button
+                    v-for="m in modeOptions"
+                    :key="m.id"
+                    type="button"
+                    :class="['mode-pill', { on: themeMode === m.id }]"
+                    @click="setThemeMode(m.id)"
+                  >
+                    {{ m.label }}
+                  </button>
+                </div>
+              </div>
+              <div class="appearance-group">
+                <span class="label">皮肤</span>
+                <div class="skin-grid">
+                  <button
+                    v-for="s in SKINS"
+                    :key="s.id"
+                    type="button"
+                    :class="['skin-card', { on: skin === s.id }]"
+                    @click="setSkin(s.id)"
+                  >
+                    <span class="skin-swatch" aria-hidden="true">
+                      <i :style="{ background: s.swatch[0] }" />
+                      <i :style="{ background: s.swatch[1] }" />
+                      <i :style="{ background: s.swatch[2] }" />
+                    </span>
+                    <span class="skin-name">{{ s.name }}</span>
+                    <span class="skin-desc">{{ s.desc }}</span>
+                  </button>
+                </div>
+              </div>
+              <p class="hint small">如果插件设置了自定义强调色，会覆盖皮肤的强调色。</p>
+            </section>
+
             <!-- 本地 -->
             <section v-show="active === 'local'">
               <div class="pane-head row">
@@ -1306,6 +1358,51 @@ h4 { margin: 0 0 5px; font-size: 14px; color: var(--text); }
 .rc-state.ok { color: var(--jade-text); }
 .rc-desc { font-size: 12px; color: var(--text-2); }
 .route-card.on .rc-desc { color: var(--seal-text); }
+
+/* 外观 */
+.appearance-group { margin-bottom: 22px; }
+.appearance-group > .label { display: block; margin-bottom: 8px; }
+.appearance-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.mode-pill {
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.mode-pill.on {
+  border-color: var(--seal);
+  background: var(--seal-soft);
+  color: var(--seal-text);
+}
+.skin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.skin-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  text-align: left;
+}
+.skin-card:hover { border-color: var(--border-strong); }
+.skin-card.on {
+  border-color: var(--seal);
+  box-shadow: 0 0 0 2px var(--seal-soft);
+}
+.skin-swatch { display: flex; gap: 4px; }
+.skin-swatch i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+.skin-name { font-size: 13px; font-weight: 600; color: var(--text); }
+.skin-desc { font-size: 11.5px; color: var(--text-2); line-height: 1.5; }
 
 /* 字段 */
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }

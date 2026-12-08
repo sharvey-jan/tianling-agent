@@ -77,6 +77,10 @@ interface Window {
     ragSearch(query: string, topK?: number): Promise<string>
     ragList(): string
     ragDelete(id: string): boolean
+    /** 删除文档并等待索引落盘（索引 Worker 使用） */
+    ragDeleteAsync(id: string): Promise<boolean>
+    /** 从 IndexedDB 重新加载索引（索引 Worker 写入后热重载） */
+    reloadIndex(): Promise<boolean>
     ragStats(): string
     reembed(onProgress: (done: number, total: number) => void): Promise<number>
     skills(): string

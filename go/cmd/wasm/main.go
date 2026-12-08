@@ -127,6 +127,8 @@ func main() {
 	setFn(obj, "ragSearch", a.jsRagSearch)
 	setFn(obj, "ragList", a.jsRagList)
 	setFn(obj, "ragDelete", a.jsRagDelete)
+	setFn(obj, "ragDeleteAsync", a.jsRagDeleteAsync)
+	setFn(obj, "reloadIndex", a.jsReloadIndex)
 	setFn(obj, "ragStats", a.jsRagStats)
 	setFn(obj, "reembed", a.jsReembed)
 	setFn(obj, "skills", a.jsSkills)
@@ -244,6 +246,18 @@ func (a *app) persistIndex() {
 			consoleWarn("索引持久化失败: " + err.Error())
 		}
 	})
+}
+
+// persistIndexNow 同步等待索引落盘（在 runAsync 的 goroutine 内调用）。
+// 索引 Worker 需要「写入完成」后再通知主线程热重载，因此不能 fire-and-forget。
+func (a *app) persistIndexNow() {
+	raw, err := a.index.Marshal()
+	if err != nil {
+		return
+	}
+	if err := a.st.Set(keyIndex, raw); err != nil {
+		consoleWarn("索引持久化失败: " + err.Error())
+	}
 }
 
 func (a *app) persistConfig() {
@@ -460,7 +474,7 @@ func (a *app) jsIngestDoc(this js.Value, args []js.Value) interface{} {
 				reject.Invoke(js.ValueOf(err.Error()))
 				return
 			}
-			a.persistIndex()
+			a.persistIndexNow()
 			raw, _ := json.Marshal(doc)
 			resolve.Invoke(js.ValueOf(string(raw)))
 		})
@@ -504,7 +518,7 @@ func (a *app) jsIngestText(this js.Value, args []js.Value) interface{} {
 				reject.Invoke(js.ValueOf(err.Error()))
 				return
 			}
-			a.persistIndex()
+			a.persistIndexNow()
 			raw, _ := json.Marshal(doc)
 			resolve.Invoke(js.ValueOf(string(raw)))
 		})
@@ -555,6 +569,49 @@ func (a *app) jsRagDelete(this js.Value, args []js.Value) interface{} {
 	return js.ValueOf(true)
 }
 
+// jsRagDeleteAsync 删除文档并等待索引落盘，供索引 Worker 使用。
+func (a *app) jsRagDeleteAsync(this js.Value, args []js.Value) interface{} {
+	id := args[0].String()
+	handler := js.FuncOf(func(this js.Value, pargs []js.Value) interface{} {
+		resolve, reject := pargs[0], pargs[1]
+		runAsync(func() {
+			if err := a.index.RemoveDoc(id); err != nil {
+				reject.Invoke(js.ValueOf(err.Error()))
+				return
+			}
+			a.persistIndexNow()
+			resolve.Invoke(js.ValueOf(true))
+		})
+		return js.Undefined()
+	})
+	return js.Global().Get("Promise").New(handler)
+}
+
+// jsReloadIndex 从 IndexedDB 重新加载索引快照：索引 Worker 写入后，主内核热重载。
+func (a *app) jsReloadIndex(this js.Value, args []js.Value) interface{} {
+	handler := js.FuncOf(func(this js.Value, pargs []js.Value) interface{} {
+		resolve, reject := pargs[0], pargs[1]
+		runAsync(func() {
+			raw, err := a.st.Get(keyIndex)
+			if err != nil {
+				if err == store.ErrNotFound {
+					resolve.Invoke(js.ValueOf(true))
+					return
+				}
+				reject.Invoke(js.ValueOf(err.Error()))
+				return
+			}
+			if err := a.index.Restore(raw); err != nil {
+				reject.Invoke(js.ValueOf(err.Error()))
+				return
+			}
+			resolve.Invoke(js.ValueOf(true))
+		})
+		return js.Undefined()
+	})
+	return js.Global().Get("Promise").New(handler)
+}
+
 func (a *app) jsRagStats(this js.Value, args []js.Value) interface{} {
 	raw, _ := json.Marshal(a.index.Stats())
 	return string(raw)
@@ -580,7 +637,7 @@ func (a *app) jsReembed(this js.Value, args []js.Value) interface{} {
 				reject.Invoke(js.ValueOf(err.Error()))
 				return
 			}
-			a.persistIndex()
+			a.persistIndexNow()
 			resolve.Invoke(js.ValueOf(n))
 		})
 		return js.Undefined()

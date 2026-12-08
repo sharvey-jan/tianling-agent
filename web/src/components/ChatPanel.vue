@@ -18,7 +18,9 @@ import { onInsertText } from '../plugins/bus'
 import { api, type RagHit, type SandboxVersion, type Usage } from '../api/tianling'
 import { fmtTokens, formatBytes, usageTotal } from '../utils/format'
 import { isMarkdownPath, renderMarkdown } from '../utils/md'
+import { locatorLabel } from '../utils/citations'
 import { FULL_NAME } from '../config/app'
+import { CHAT_TEMPLATES, DEEP_TEMPLATES } from '../config/taskTemplates'
 import { highlightCodeBlocks } from '../utils/hl'
 import { providerName } from '../utils/providers'
 import { probeOllama } from '../utils/ollama'
@@ -119,7 +121,7 @@ const MAX_OFFICE_BYTES = 20 * 1024 * 1024
 /** 单个附件注入上下文的字符上限：再长就该放进知识库检索，避免一次对话消耗过多 token */
 const MAX_ATTACH_CHARS = 20000
 const TEXT_EXTS = ['txt', 'md', 'markdown', 'csv', 'json', 'log', 'xml', 'html', 'htm', 'yaml', 'yml', 'ini', 'conf', 'js', 'ts', 'jsx', 'tsx', 'py', 'go', 'java', 'c', 'cpp', 'h', 'rs', 'sql', 'sh']
-const OFFICE_EXTS = ['docx', 'xlsx', 'xlsm', 'pptx', 'pdf']
+const OFFICE_EXTS = ['docx', 'xlsx', 'xlsm', 'xls', 'pptx', 'pdf']
 
 function pickFiles() {
   fileInput.value?.click()
@@ -239,6 +241,10 @@ async function onFiles(e: Event) {
           // 按需加载 pdf.js：避免把 1MB+ 的解析器打进首屏
           const { extractPdfText } = await import('../utils/pdf')
           pushDoc(f.name, await extractPdfText(f))
+        } else if (ext === 'xls') {
+          // 旧版 Excel 由 SheetJS 解析（按需加载）
+          const { extractXlsText } = await import('../utils/xls')
+          pushDoc(f.name, await extractXlsText(await f.arrayBuffer()))
         } else {
           const buf = new Uint8Array(await f.arrayBuffer())
           const { text } = await api.extractDoc(f.name, buf)
@@ -569,18 +575,15 @@ watch(
   },
 )
 
-const examples = [
-  '帮我总结本地知识库里的文档要点',
-  '用三点提炼这份材料的核心结论',
-  '写一封会议邀请邮件',
-]
-const examplesDeep = [
-  '为新产品发布写一份完整的市场推广方案',
-  '分析知识库文档并输出一份调研报告',
-  '制定下季度的团队 OKR 并说明理由',
-]
+/** 点击场景模板：填入输入框并把光标放到末尾，不自动发送。 */
 function useExample(q: string) {
   input.value = q
+  nextTick(() => {
+    const el = composerEl.value
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(q.length, q.length)
+  })
 }
 
 /* ---- 首次上手：没有在线 Key 时，静默探测本机 Ollama（只访问本地接口，不消耗 token） ---- */
@@ -1046,11 +1049,17 @@ function fmtTime(iso: string) {
         </div>
         <p v-else-if="localAvailable && !cloudConfigured" class="setup-ok">已检测到本机 Ollama，可以直接开始。</p>
 
-        <div class="examples">
-          <button v-for="(q, i) in (chat.deepMode ? examplesDeep : examples)" :key="q"
-                  class="example-chip rise-in" :style="{ animationDelay: 60 + i * 60 + 'ms' }"
-                  @click="useExample(q)">
-            {{ q }}
+        <div class="templates">
+          <button
+            v-for="(t, i) in (chat.deepMode ? DEEP_TEMPLATES : CHAT_TEMPLATES)"
+            :key="t.title"
+            type="button"
+            class="template rise-in"
+            :style="{ animationDelay: 60 + i * 60 + 'ms' }"
+            @click="useExample(t.prompt)"
+          >
+            <span class="tpl-title">{{ t.title }}</span>
+            <span class="tpl-desc">{{ t.desc }}</span>
           </button>
         </div>
       </div>
@@ -1109,6 +1118,7 @@ function fmtTime(iso: string) {
               <div class="source-row">
                 <span class="source-idx">{{ hi + 1 }}</span>
                 <span class="source-doc" :title="h.doc || h.chunk.docId">{{ h.doc || h.chunk.docId }}</span>
+                <span v-if="locatorLabel(h.chunk.text)" class="source-loc">{{ locatorLabel(h.chunk.text) }}</span>
                 <span class="source-score">{{ hitPct(h.score) }}</span>
                 <span class="source-snippet">{{ hitPreview(h.chunk.text) }}</span>
                 <span class="source-arrow">{{ srcOpen[srcKey(i, hi)] ? '▾' : '▸' }}</span>
@@ -1261,7 +1271,7 @@ function fmtTime(iso: string) {
               </div>
             </div>
             <input ref="fileInput" type="file" multiple hidden
-                   accept="image/*,.txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.js,.ts,.jsx,.tsx,.py,.go,.java,.c,.cpp,.h,.rs,.sql,.sh,.docx,.xlsx,.xlsm,.pptx,.pdf"
+                   accept="image/*,.txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.js,.ts,.jsx,.tsx,.py,.go,.java,.c,.cpp,.h,.rs,.sql,.sh,.docx,.xlsx,.xlsm,.xls,.pptx,.pdf"
                    @change="onFiles" />
             <button
               v-for="a in plugins.composerActions"
@@ -1707,6 +1717,14 @@ function fmtTime(iso: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.source-loc {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--seal-text);
+  background: var(--seal-soft);
+}
 .source-score { flex: none; font-size: 11px; color: var(--jade); }
 .source-snippet {
   flex: 1;
@@ -2145,22 +2163,34 @@ function fmtTime(iso: string) {
 .setup-note { margin: 10px 0 0; font-size: 11.5px; color: var(--text-2); line-height: 1.6; }
 .setup-ok { margin: -10px 0 20px; font-size: 12.5px; color: var(--jade-text); }
 
-.examples { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
-.example-chip {
+.templates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 520px;
+  margin: 0 auto;
+  text-align: left;
+}
+.template {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 12px;
   color: var(--text-2);
-  font-size: 13px;
-  padding: 8px 18px;
   box-shadow: var(--shadow-1);
+  transition: color 0.15s var(--ease-out), border-color 0.15s var(--ease-out), transform 0.15s var(--ease-out);
 }
-.example-chip:hover {
-  color: var(--seal-text);
+.template:hover {
+  color: var(--text);
   border-color: var(--seal);
   transform: translateY(-1px);
   box-shadow: var(--shadow-2);
 }
+.tpl-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.tpl-desc { font-size: 11.5px; color: var(--text-2); line-height: 1.5; }
 
 /* ---- 输入区 ---- */
 .composer { padding: 8px var(--gutter) 18px; }
@@ -2377,6 +2407,7 @@ function fmtTime(iso: string) {
    ============================================================ */
 @media (max-width: 820px) {
   .chat { --gutter: 16px; }
+  .templates { grid-template-columns: 1fr; max-width: 340px; }
 
   /* 顶栏：压缩水平间距，但保持 ≥40px 可点高度 */
   .chat-head { gap: 6px; }

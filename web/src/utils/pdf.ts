@@ -33,7 +33,9 @@ export async function extractPdfText(
       lastY = item.transform[5]
     }
     if (line.trim()) lines.push(line.trim())
-    parts.push(lines.join('\n'))
+    // 保留页码标记：检索片段可显示「第 N 页」，回答引用更可定位
+    const pageText = lines.filter(Boolean).join('\n').trim()
+    if (pageText) parts.push(`【第 ${i} 页】\n${pageText}`)
     onProgress?.(i, doc.numPages)
   }
   await task.destroy()

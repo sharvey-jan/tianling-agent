@@ -1,4 +1,5 @@
 /** 天灵 WASM 内核的类型化 API 封装。 */
+import { indexClient } from '../wasm/indexClient'
 
 export interface LLMConfig {
   localBaseUrl: string
@@ -237,19 +238,19 @@ export const api = {
       )
       .then((r) => JSON.parse(r)),
   ingestDoc: (name: string, data: Uint8Array): Promise<KbDoc> =>
-    kernel().ingestDoc(name, data).then((r) => JSON.parse(r)),
+    indexClient.ingestDoc(name, data).then((r) => JSON.parse(r)),
   ingestText: (name: string, text: string): Promise<KbDoc> =>
-    kernel().ingestText(name, text).then((r) => JSON.parse(r)),
-  /** 只解析文档文本（不写入知识库），供对话附件使用 */
+    indexClient.ingestText(name, text).then((r) => JSON.parse(r)),
+  /** 只解析文档文本（不写入知识库），供对话附件使用；解析在索引 Worker 中执行 */
   extractDoc: (name: string, data: Uint8Array): Promise<{ text: string; chars: number }> =>
-    kernel().extractDoc(name, data).then((r) => JSON.parse(r)),
+    indexClient.extractDoc(name, data).then((r) => JSON.parse(r)),
   ragSearch: (query: string, topK = 5): Promise<RagHit[]> =>
     kernel().ragSearch(query, topK).then((r) => JSON.parse(r)),
   ragList: (): KbDoc[] => JSON.parse(kernel().ragList()),
-  ragDelete: (id: string) => kernel().ragDelete(id),
+  ragDelete: (id: string): Promise<boolean> => indexClient.deleteDoc(id),
   ragStats: (): KbStats => JSON.parse(kernel().ragStats()),
   reembed: (onProgress: (done: number, total: number) => void): Promise<number> =>
-    kernel().reembed(onProgress),
+    indexClient.reembed(onProgress),
   /** 智能体可用工具/技能元信息 */
   tools: (): ToolInfo[] => JSON.parse(kernel().tools()),
   /** 读取沙箱文件内容（查看/下载智能体产物；异步防 WASM 死锁） */

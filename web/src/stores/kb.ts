@@ -58,6 +58,10 @@ export const useKbStore = defineStore('kb', {
                   this.ingestCurrent = `${f.name} · 第 ${p}/${t} 页`
                 }),
               )
+            } else if (f.name.toLowerCase().endsWith('.xls')) {
+              // 旧版 Excel：SheetJS 转文本后入库
+              const { extractXlsText } = await import('../utils/xls')
+              await api.ingestText(f.name, await extractXlsText(await f.arrayBuffer()))
             } else {
               const buf = new Uint8Array(await f.arrayBuffer())
               await api.ingestDoc(f.name, buf)
@@ -97,11 +101,15 @@ export const useKbStore = defineStore('kb', {
     },
     async removeDoc(id: string) {
       const toast = useToastStore()
-      if (api.ragDelete(id)) {
-        this.refresh()
-        toast.success('文档已移除')
-      } else {
-        toast.error('移除失败')
+      try {
+        if (await api.ragDelete(id)) {
+          this.refresh()
+          toast.success('文档已移除')
+        } else {
+          toast.error('移除失败')
+        }
+      } catch (e) {
+        toast.error((e as Error)?.message || String(e))
       }
     },
     async search() {

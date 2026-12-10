@@ -121,7 +121,7 @@ const MAX_OFFICE_BYTES = 20 * 1024 * 1024
 /** 单个附件注入上下文的字符上限：再长就该放进知识库检索，避免一次对话消耗过多 token */
 const MAX_ATTACH_CHARS = 20000
 const TEXT_EXTS = ['txt', 'md', 'markdown', 'csv', 'json', 'log', 'xml', 'html', 'htm', 'yaml', 'yml', 'ini', 'conf', 'js', 'ts', 'jsx', 'tsx', 'py', 'go', 'java', 'c', 'cpp', 'h', 'rs', 'sql', 'sh']
-const OFFICE_EXTS = ['docx', 'xlsx', 'xlsm', 'xls', 'pptx', 'pdf']
+const OFFICE_EXTS = ['docx', 'doc', 'xlsx', 'xlsm', 'xls', 'pptx', 'ppt', 'pdf', 'rtf']
 
 function pickFiles() {
   fileInput.value?.click()
@@ -245,6 +245,15 @@ async function onFiles(e: Event) {
           // 旧版 Excel 由 SheetJS 解析（按需加载）
           const { extractXlsText } = await import('../utils/xls')
           pushDoc(f.name, await extractXlsText(await f.arrayBuffer()))
+        } else if (ext === 'rtf') {
+          // RTF 在前端解析（GBK 中文用浏览器原生 TextDecoder）
+          const { extractRtfText } = await import('../utils/rtf')
+          pushDoc(f.name, extractRtfText(await f.arrayBuffer()))
+        } else if (ext === 'doc' || ext === 'ppt') {
+          // 旧版 Word/PPT 由 Go 内核做二进制文本提取（尽力而为）
+          const buf = new Uint8Array(await f.arrayBuffer())
+          const { text } = await api.extractDoc(f.name, buf)
+          pushDoc(f.name, text)
         } else {
           const buf = new Uint8Array(await f.arrayBuffer())
           const { text } = await api.extractDoc(f.name, buf)
@@ -256,7 +265,7 @@ async function onFiles(e: Event) {
         reading.value = ''
       }
     } else {
-      toast.error(`暂不支持发送「${f.name}」，支持图片、文本与 Word/Excel/PPT/PDF 文档`)
+      toast.error(`暂不支持发送「${f.name}」，支持图片、文本与 Word/Excel/PPT/PDF/RTF 文档`)
     }
   }
 }
@@ -1031,7 +1040,7 @@ function fmtTime(iso: string) {
           <template v-else>工作模式<span class="seal-text">已就绪</span></template>
         </h1>
         <p class="hero-sub">
-          <template v-if="chat.deepMode">Planner 规划 → Worker 执行 → Critic 评审修订，产出可直接使用的文档。</template>
+          <template v-if="chat.deepMode">复杂任务自动拆解为 Planner 规划 → Worker 执行 → Critic 评审修订；简单提问会直接回答，不走流程。</template>
           <template v-else>文档与数据留在本机，可以问我，也可以让我直接动手。</template>
         </p>
 
@@ -1221,7 +1230,7 @@ function fmtTime(iso: string) {
           ref="composerEl"
           v-model="input"
           rows="3"
-          :placeholder="chat.deepMode ? '描述一个完整任务，多智能体将规划并协作完成…' : '输入指令，Enter 发送，Shift+Enter 换行…'"
+          :placeholder="chat.deepMode ? '描述一个任务，简单提问直接回答，复杂任务将规划协作完成…' : '输入指令，Enter 发送，Shift+Enter 换行…'"
           :disabled="chat.sending || !settings.ready"
           @keydown="onKeydown"
         />
@@ -1271,7 +1280,7 @@ function fmtTime(iso: string) {
               </div>
             </div>
             <input ref="fileInput" type="file" multiple hidden
-                   accept="image/*,.txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.js,.ts,.jsx,.tsx,.py,.go,.java,.c,.cpp,.h,.rs,.sql,.sh,.docx,.xlsx,.xlsm,.xls,.pptx,.pdf"
+                   accept="image/*,.txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.js,.ts,.jsx,.tsx,.py,.go,.java,.c,.cpp,.h,.rs,.sql,.sh,.docx,.doc,.xlsx,.xlsm,.xls,.pptx,.ppt,.pdf,.rtf"
                    @change="onFiles" />
             <button
               v-for="a in plugins.composerActions"

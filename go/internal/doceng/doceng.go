@@ -26,8 +26,10 @@ func Extract(name string, data []byte) (string, error) {
 		return ExtractXlsx(data)
 	case ".pptx":
 		return ExtractPptx(data)
+	case ".doc", ".ppt":
+		return ExtractLegacy(data)
 	default:
-		return "", fmt.Errorf("暂不支持的格式 %s（当前支持 txt/md/csv/docx/xlsx/pptx/pdf）", filepath.Ext(name))
+		return "", fmt.Errorf("暂不支持的格式 %s（当前支持 txt/md/csv/docx/doc/xlsx/pptx/ppt/pdf/rtf）", filepath.Ext(name))
 	}
 }
 

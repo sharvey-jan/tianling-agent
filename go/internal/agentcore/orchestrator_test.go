@@ -452,3 +452,34 @@ func TestRunStepRerunsOnlyTargetStep(t *testing.T) {
 		t.Fatal("非法计划 JSON 应报错")
 	}
 }
+
+// TestWorkerInjectsOriginalTask：任务文本含附件内容时，Worker 提示词必须带上
+// 【原始任务】——否则执行时模型不知道用户上传了文件。
+func TestWorkerInjectsOriginalTask(t *testing.T) {
+	f := &fakeRunner{
+		plan:   `{"goal":"基于附件写周报","steps":[{"title":"撰写周报","detail":"整合附件内容成稿"}]}`,
+		steps:  []string{"周报内容", "汇总产出"},
+		critic: `{"pass":true}`,
+	}
+	o := newTestOrch(f)
+	task := "基于附件写周报\n\n【附件 · 本周记录.txt】\n周一完成了登录模块，周三修了三个线上缺陷。"
+	if _, err := o.Run(task, nil, nil); err != nil {
+		t.Fatalf("Run 不应报错: %v", err)
+	}
+	if !strings.Contains(f.lastWorkerSys, "【原始任务】") || !strings.Contains(f.lastWorkerSys, "周三修了三个线上缺陷") {
+		t.Fatal("Worker 提示词应注入含附件内容的原始任务")
+	}
+	// 超长任务应被裁剪，不应全量塞进每一步
+	long := strings.Repeat("长", maxTaskInject+100)
+	f2 := &fakeRunner{plan: f.plan, steps: f.steps, critic: f.critic}
+	o2 := newTestOrch(f2)
+	if _, err := o2.Run("任务 "+long, nil, nil); err != nil {
+		t.Fatalf("Run 不应报错: %v", err)
+	}
+	if !strings.Contains(f2.lastWorkerSys, "…") {
+		t.Fatal("超长原始任务应被裁剪")
+	}
+	if len([]rune(f2.lastWorkerSys)) > maxTaskInject+800 {
+		t.Fatalf("注入长度应受控，got %d", len([]rune(f2.lastWorkerSys)))
+	}
+}

@@ -755,6 +755,11 @@ func (o *Orchestrator) runWorker(task string, plan *planJSON, idx int, prevOutpu
 	sys := fmt.Sprintf(`你是办公智能体的执行者(Worker)，负责完成多步骤计划中的第%d步。
 任务目标：%s
 你的步骤：%s（%s）`, idx+1, plan.Goal, step.Title, step.Detail)
+	// 原始任务注入：任务文本含用户原话与附件内容（步骤详情只是 Planner 的拆解摘要，
+	// 不带附件正文——不注入原始任务，执行时模型就"不知道用户上传了文件"）
+	if clipped := clipTask(task); clipped != "" {
+		sys += "\n\n【原始任务】（用户原话，含附件内容，执行时以此为事实依据）\n" + clipped
+	}
 	if len(prevOutputs) > 0 {
 		sys += "\n\n【前置步骤产出】"
 		// DAG 步骤的 prevOutputs 与 deps 顺序对齐；旧版计划则与「前 i 步」对齐
@@ -987,7 +992,7 @@ func (o *Orchestrator) review(task string, plan *planJSON, outputs []string, his
 	messages := []llm.Message{
 		{Role: "system", Content: `你是质量评审员(Critic)。对照任务目标检查工作成果是否完整、准确、可直接使用。
 只输出 JSON：{"pass":true} 或 {"pass":false,"feedback":"需要修订的具体意见"}。不要输出多余文字。`},
-		{Role: "user", Content: fmt.Sprintf("【任务目标】%s%s\n\n【工作成果】%s", plan.Goal, histBlock(histCtx), sb.String())},
+		{Role: "user", Content: fmt.Sprintf("【原始任务】%s\n\n【任务目标】%s%s\n\n【工作成果】%s", clipTask(task), plan.Goal, histBlock(histCtx), sb.String())},
 	}
 	raw, _, err := o.streamChat(task, llm.ChatRequest{Messages: messages, Temperature: 0.1},
 		heartbeatDelta(onEvent, "正在评审成果的完整性与准确性…", nil))
@@ -1074,6 +1079,20 @@ func clip(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// maxTaskInject 原始任务注入 Worker/Critic 提示词的最大字符数。
+// 任务文本可能携带附件正文（前端单附件上限 2 万字），全量注入会挤爆每一步
+// 的上下文窗口；超长部分交给知识库/Planner 摘要承载。
+const maxTaskInject = 6000
+
+// clipTask 裁剪原始任务文本用于注入提示词；空任务返回空串（不注入）。
+func clipTask(task string) string {
+	task = strings.TrimSpace(task)
+	if task == "" {
+		return ""
+	}
+	return clip(task, maxTaskInject)
 }
 
 func firstLineOrDefault(s, fallback string) string {

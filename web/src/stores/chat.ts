@@ -126,8 +126,15 @@ let extracting = false
 /** 截取文本节选，避免提取 prompt 过长 */
 const excerpt = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
 
-/** 新增或更新一条活动（同 id 视为同一条，支持流式覆盖）。 */
-function upsertActivity(
+/**
+ * 任务信号词兜底：意图判定模型不守输出格式时（弱模型常见），按请求文本中的
+ * 任务/交付物关键词判断——命中按编排处理，否则直接回答。
+ */
+function taskLike(text: string): boolean {
+  return /报告|表格|报表|PPT|演示|幻灯|周报|月报|日报|纪要|邮件|方案|调研|对比|批量|生成|制作|整理|汇总|合并|导出|多步|附件|流程|【附件/.test(text)
+}
+
+/** 新增或更新一条活动（同 id 视为同一条，支持流式覆盖）。 */function upsertActivity(
   orch: OrchState,
   data: { id?: string; kind: ActivityKind; title: string; detail?: string; meta?: string; status?: OrchActivity['status']; output?: string },
 ): OrchActivity {
@@ -251,7 +258,53 @@ export const useChatStore = defineStore('chat', {
       }
     },
     send(text: string, context?: string, quoteRefs?: { token: string; index: number }[], images?: string[]) {
-      return this.deepMode ? this.sendDeep(text, context, quoteRefs) : this.sendChat(text, context, quoteRefs, images)
+      return this.deepMode ? this.sendSmart(text, context, quoteRefs, images) : this.sendChat(text, context, quoteRefs, images)
+    },
+    /**
+     * 工作模式智能分流：不是所有提问都需要流程编排。
+     * 先做一次轻量意图判定——闲聊、问答、解释类直接流式回答（体验与普通对话
+     * 一致）；只有真正需要多步骤执行/交付成果的任务才进编排。判定失败或文本
+     * 超长（大概率携带附件/复杂上下文）时按编排处理，不损失既有能力。
+     */
+    async sendSmart(text: string, context?: string, quoteRefs?: { token: string; index: number }[], images?: string[]) {
+      const q = text.trim()
+      this.sending = true
+      let orchestrate = true
+      try {
+        if (this.modelRoute === 'local') {
+          // 显式本地模型：小模型做意图判定既慢又不可靠，直接用关键词规则
+          orchestrate = taskLike(context || q)
+        } else if ((context || q).length <= 2000) {
+          orchestrate = await this.judgeOrchestration(context || q)
+        }
+      } catch {
+        orchestrate = true
+      }
+      this.sending = false
+      if (orchestrate) return this.sendDeep(text, context, quoteRefs)
+      return this.sendChat(text, context, quoteRefs, images)
+    },
+    /** 轻量意图判定：只回 DIRECT / ORCHESTRATE 两个词，单次极小请求。 */
+    async judgeOrchestration(text: string): Promise<boolean> {
+      const prompt = [
+        '判断用户请求是否需要拆解成多个步骤执行后再交付（如调研并写报告、生成长文档/表格/演示文稿、批量处理、需要多个环节协作的任务）。',
+        '- 闲聊、常识问答、概念解释、翻译、一句话点评、简单改写润色等 → 输出 DIRECT',
+        '- 需要多步骤执行或产出交付物的任务 → 输出 ORCHESTRATE',
+        '只输出 DIRECT 或 ORCHESTRATE 两个词之一，不要输出任何解释。',
+        '',
+        '【用户请求】' + excerpt(text, 500),
+      ].join('\n')
+      const out = await api.chat(prompt, [], () => {}, {
+        route: this.modelRoute || undefined,
+        model: this.modelOverride || undefined,
+      })
+      const ans = out.result?.answer ?? ''
+      const saysOrch = /ORCHESTRATE/i.test(ans)
+      const saysDirect = /DIRECT/i.test(ans)
+      // 弱模型可能把提示词里的两个选项一起复读出来——两词都出现或都没出现时，
+      // 用请求文本的关键词兜底，避免误判。
+      if (saysOrch !== saysDirect) return saysOrch
+      return taskLike(text)
     },
     /** 设置工作模式是否在执行前确认计划（持久化到本地） */
     setReviewPlan(v: boolean) {

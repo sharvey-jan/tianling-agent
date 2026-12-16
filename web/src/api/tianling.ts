@@ -198,6 +198,8 @@ export const api = {
       memories?: string[]
       /** 专用代理模式：'plugin' 为插件开发助手 */
       mode?: 'plugin'
+      /** 内部调用（意图判定/记忆提取）：不注入工具定义与工具循环 */
+      noTools?: boolean
     },
   ): Promise<ChatOutcome> =>
     kernel()
@@ -211,6 +213,7 @@ export const api = {
           packs: opts?.packs || [],
           memories: opts?.memories || [],
           mode: opts?.mode || '',
+          noTools: !!opts?.noTools,
         }),
         onDelta,
       )

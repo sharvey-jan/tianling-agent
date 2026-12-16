@@ -3,6 +3,8 @@ package agentcore
 import (
 	"strings"
 	"testing"
+
+	"tianling/agent/internal/llm"
 )
 
 func TestSkillPackBlockEmpty(t *testing.T) {
@@ -47,13 +49,14 @@ func TestCountPacksAndNames(t *testing.T) {
 }
 
 func TestSystemPromptWithPacks(t *testing.T) {
-	base := systemPrompt(nil, nil, nil)
+	a := New(llm.NewClient(llm.Config{}), nil, nil, nil)
+	base := a.systemPrompt(nil, nil, nil)
 	if strings.Contains(base, "可用技能包") {
 		t.Fatal("无技能包时系统提示词不应包含技能包段落")
 	}
 	packs := []SkillPack{{Name: "会议纪要整理", Description: "整理纪要", Prompt: "输出议题/结论/待办"}}
-	got := systemPrompt(nil, packs, nil)
-	if !strings.HasPrefix(got, ragHeader) {
+	got := a.systemPrompt(nil, packs, nil)
+	if !strings.HasPrefix(got, ragHeaderFor(a.hasHost.Load(), a.hasHost.Load())) {
 		t.Fatal("技能包注入不应破坏原有的头部规则")
 	}
 	if !strings.Contains(got, "会议纪要整理") || !strings.Contains(got, "待办") {

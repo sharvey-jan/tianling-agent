@@ -3,19 +3,36 @@
 package agentcore
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"tianling/agent/internal/llm"
 	"tianling/agent/internal/rag"
+	"tianling/agent/internal/tool"
 )
+
+// agentClient Agent 对 LLM 客户端的最小依赖抽象（*llm.Client 天然满足），
+// 便于单元测试注入假客户端验证工具循环。
+type agentClient interface {
+	Config() llm.Config
+	StreamChat(provider llm.Provider, req llm.ChatRequest, onDelta func(string)) (string, llm.Usage, error)
+	StreamChatTools(provider llm.Provider, req llm.ChatRequest, onDelta func(string)) (string, []llm.ToolCall, llm.Usage, error)
+}
 
 // Agent 智能体。
 type Agent struct {
-	client *llm.Client
+	client agentClient
 	router *llm.Router
 	index  *rag.Index
 	embed  rag.Embedder
+	// tools 工具注册表（本机工具/MCP/内置工具）；普通对话模式同样接入工具循环，
+	// 桌面端注册本机工具、浏览器端仅有内置工具。为 nil 时不启用工具。
+	tools    *tool.Registry
+	hasHost  atomic.Bool // 桌面端（Electron preload 注入 __tlHost）为 true，影响身份提示词
+	mcpDirty atomic.Bool // MCP 配置变更后置脏，下次对话前重新连接 MCP 服务
+	mcpOnce  atomic.Bool // 本次会话是否已成功加载过 MCP（避免每轮重复连接）
 }
 
 // New 创建智能体。
@@ -25,6 +42,15 @@ func New(client *llm.Client, router *llm.Router, index *rag.Index, embed rag.Emb
 
 // SetEmbedder 更新向量生成器（本地模型可用性变化时）。
 func (a *Agent) SetEmbedder(e rag.Embedder) { a.embed = e }
+
+// SetTools 注入工具注册表（普通对话与编排共用）。
+func (a *Agent) SetTools(t *tool.Registry) { a.tools = t }
+
+// SetHostAvailable 标记桌面端环境（preload 已注入 __tlHost）。
+func (a *Agent) SetHostAvailable(v bool) { a.hasHost.Store(v) }
+
+// MarkMcpDirty MCP 配置变更后调用，下次对话前重新连接 MCP 服务。
+func (a *Agent) MarkMcpDirty() { a.mcpDirty.Store(true) }
 
 // ChatResult 一次对话的执行结果。
 type ChatResult struct {
@@ -39,7 +65,8 @@ type ChatResult struct {
 // packs 为技能市场启用的技能包，memories 为用户长期记忆，都会注入系统提示词。
 // mode 为专用代理模式：空为普通办公助手，"plugin" 为插件开发（使用专用提示词并跳过知识库检索，
 // 同时忽略技能包与长期记忆，避免干扰插件 JSON 输出；历史对话仍生效）。
-func (a *Agent) HandleChat(text string, history []llm.Message, route string, model string, packs []SkillPack, memories []string, images []string, onDelta func(string), mode string) (*ChatResult, error) {
+// noTools 为 true 时不注入工具定义也不执行工具循环（供意图判定/记忆提取等内部调用使用）。
+func (a *Agent) HandleChat(text string, history []llm.Message, route string, model string, packs []SkillPack, memories []string, images []string, onDelta func(string), mode string, noTools bool) (*ChatResult, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, fmt.Errorf("输入为空")
@@ -54,7 +81,7 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 	}
 
 	// 2. 消息组装：系统提示词（含检索上下文、长期记忆与技能包）+ 历史 + 当前输入
-	system := systemPromptForMode(mode, hits, packs, memories)
+	system := a.systemPromptForMode(mode, hits, packs, memories)
 	msgs := buildMessages(system, history, text, images)
 
 	// 3. 路由决策：手动指定优先，否则智能路由
@@ -79,13 +106,22 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 		return nil, fmt.Errorf("%s", decision.Reason)
 	}
 
-	// 4. 流式生成（主选失败时降级另一端）
+	// 4. 流式生成（主选失败时降级另一端）。
+	// 普通对话同样接入工具循环：桌面端可调用本机/MCP 工具，浏览器端有内置工具。
 	req := llm.ChatRequest{
 		Model:       decision.Model,
 		Messages:    msgs,
 		Temperature: a.client.Config().Temperature,
 	}
-	answer, usage, err := a.client.StreamChat(decision.Provider, req, onDelta)
+	if !pluginDev && !noTools {
+		a.prepareTools()
+		if a.tools != nil {
+			if defs := a.tools.Defs(); len(defs) > 0 {
+				req.Tools = defs
+			}
+		}
+	}
+	answer, usage, err := a.chatOnce(decision.Provider, req, onDelta)
 	if err != nil && decision.Provider != "" {
 		var fallback llm.Provider
 		if decision.Provider == llm.ProviderLocal {
@@ -100,7 +136,7 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 		req.Model = fbModel
 		var fbUsage llm.Usage
 		var fbErr error
-		answer, fbUsage, fbErr = a.client.StreamChat(fallback, req, onDelta)
+		answer, fbUsage, fbErr = a.chatOnce(fallback, req, onDelta)
 		if fbErr != nil {
 			return &ChatResult{Answer: answer, Route: decision, Hits: hits, Usage: usage},
 				fmt.Errorf("主通道(%s)与降级通道均失败: %v / %v", decision.Provider, err, fbErr)
@@ -113,15 +149,133 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 	return &ChatResult{Answer: answer, Route: decision, Hits: hits, Usage: usage}, err
 }
 
-const ragHeader = `你是` + FullName + `，一个运行在用户浏览器本地的端侧智能体。
+// prepareTools 按需连接 MCP 服务：配置变更（mcpDirty）或本次会话尚未连接过时执行。
+func (a *Agent) prepareTools() {
+	if a.tools == nil {
+		return
+	}
+	needsLoad := a.mcpDirty.CompareAndSwap(true, false)
+	needsLoad = needsLoad || !a.mcpOnce.Load()
+	if !needsLoad {
+		return
+	}
+	cfg := a.client.Config()
+	if strings.TrimSpace(cfg.MCPServers) == "" {
+		a.mcpOnce.Store(true)
+		return
+	}
+	if _, errs := a.tools.LoadMCP(cfg.MCPServers); len(errs) == 0 {
+		a.mcpOnce.Store(true)
+	}
+}
+
+// chatMaxToolRounds / chatMaxToolCalls 普通对话的工具循环上限（对话比编排收敛更快）。
+const (
+	chatMaxToolRounds = 6
+	chatMaxToolCalls  = 24
+)
+
+// chatOnce 执行一次对话生成：req.Tools 非空时启用工具调用循环——
+// 模型请求工具则执行并把结果回传，直到模型给出最终文本或达到轮次上限。
+func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta func(string)) (string, llm.Usage, error) {
+	if len(req.Tools) == 0 {
+		return a.client.StreamChat(provider, req, onDelta)
+	}
+	var total llm.Usage
+	var answer string
+	callsMade := 0
+	for round := 0; round < chatMaxToolRounds; round++ {
+		out, calls, usage, err := a.client.StreamChatTools(provider, req, onDelta)
+		total.Add(usage)
+		if err != nil {
+			return answer, total, err
+		}
+		answer = out
+		if len(calls) == 0 {
+			return answer, total, nil
+		}
+		// 记录助手消息（含工具调用），执行后把结果回传给模型继续生成
+		req.Messages = append(req.Messages, llm.Message{Role: "assistant", Content: out, ToolCalls: calls})
+		for _, c := range calls {
+			callsMade++
+			result := a.execChatTool(c)
+			req.Messages = append(req.Messages, llm.Message{Role: "tool", ToolCallID: c.ID, Content: result})
+		}
+		if callsMade >= chatMaxToolCalls {
+			// 达到安全上限：去掉工具定义，引导模型基于已有信息收尾
+			req.Tools = nil
+			req.Messages = append(req.Messages, llm.Message{
+				Role:    "user",
+				Content: "工具调用次数已达上限，请基于以上已获取的信息给出最终回答，不要再调用工具。",
+			})
+			out, usage, err := a.client.StreamChat(provider, req, onDelta)
+			total.Add(usage)
+			return out, total, err
+		}
+	}
+	// 轮次耗尽：强制做一次不带工具的收尾生成
+	if strings.TrimSpace(answer) == "" {
+		req.Tools = nil
+		req.Messages = append(req.Messages, llm.Message{
+			Role:    "user",
+			Content: "请基于以上已获取的工具结果给出最终回答，不要再调用工具。",
+		})
+		out, usage, err := a.client.StreamChat(provider, req, onDelta)
+		total.Add(usage)
+		return out, total, err
+	}
+	return answer, total, nil
+}
+
+// execChatTool 执行一次对话中的工具调用，返回给模型的结果文本（不产生 UI 活动流）。
+func (a *Agent) execChatTool(call llm.ToolCall) string {
+	var args map[string]any
+	if s := strings.TrimSpace(call.Function.Arguments); s != "" {
+		_ = json.Unmarshal([]byte(s), &args)
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	if a.tools == nil {
+		return "错误：工具不可用"
+	}
+	t, ok := a.tools.Get(call.Function.Name)
+	if !ok {
+		return "错误：不存在名为 " + call.Function.Name + " 的工具"
+	}
+	out, err := t.Run(args)
+	if err != nil {
+		return "工具调用失败：" + err.Error()
+	}
+	return out
+}
+
+// ragHeaderFor 身份提示词按运行环境自适应，避免模型自认"运行在浏览器"而拒绝执行系统操作：
+// - 桌面端且本机能力已开启：告知可直接调用本机工具；
+// - 桌面端但本机能力未开启：说明当前限制并引导用户在设置中开启；
+// - 浏览器端：保持原有文案。
+func ragHeaderFor(hasHost, hostEnabled bool) string {
+	identity := `你是` + FullName + `，一个运行在用户浏览器本地的端侧智能体。`
+	if hasHost && hostEnabled {
+		identity = `你是` + FullName + `，运行在用户的桌面客户端（天灵桌面版）中，可以直接调用工具完成任务：` +
+			`执行本机命令、读写/查找本机真实文件、调用 MCP 服务工具、搜索网页等。` +
+			`用户询问系统状态、文件内容等本机信息时，请主动调用相应工具获取真实结果，不要凭空回答或声称无法执行。`
+	} else if hasHost {
+		identity = `你是` + FullName + `，运行在用户的桌面客户端（天灵桌面版）中，可以使用内置工具（时间/计算/知识库/搜索等）。` +
+			`注意：本机能力当前未开启，暂时不能执行本机命令或读写本机真实文件；` +
+			`如用户需要这类操作，请提示用户在「设置 → 本机能力」中开启后再试。`
+	}
+	return identity + `
 回答规则：
 - 优先依据【参考上下文】作答，并自然引用来源文件名；
 - 上下文不足以回答时明确说明，不要编造；
 - 回答简体中文，简洁、结构化。`
+}
 
-func systemPrompt(hits []rag.Hit, packs []SkillPack, memories []string) string {
+func (a *Agent) systemPrompt(hits []rag.Hit, packs []SkillPack, memories []string) string {
+	hasHost := a.hasHost.Load()
 	var sb strings.Builder
-	sb.WriteString(ragHeader)
+	sb.WriteString(ragHeaderFor(hasHost, hasHost && a.tools.HasHostTools()))
 	if len(hits) > 0 {
 		sb.WriteString("\n\n【参考上下文】（来自本地知识库，含敏感文档，仅用于本次回答，不得原文大段复述）")
 		for i, h := range hits {
@@ -139,11 +293,11 @@ const modePlugin = "plugin"
 // systemPromptForMode 按代理模式返回系统提示词。
 // 插件开发模式使用专用提示词，不带知识库片段、技能包与长期记忆；
 // 其他模式沿用默认办公助手提示词。
-func systemPromptForMode(mode string, hits []rag.Hit, packs []SkillPack, memories []string) string {
+func (a *Agent) systemPromptForMode(mode string, hits []rag.Hit, packs []SkillPack, memories []string) string {
 	if mode == modePlugin {
 		return pluginDevSystemPrompt()
 	}
-	return systemPrompt(hits, packs, memories)
+	return a.systemPrompt(hits, packs, memories)
 }
 
 // buildMessages 组装一次对话的消息列表：system + 历史 + 当前用户输入。

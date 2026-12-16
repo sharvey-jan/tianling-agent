@@ -113,6 +113,11 @@ func main() {
 		Host:    hostOpt,
 	})
 	a.tools = tools
+	// 普通对话接入工具循环；桌面端（有 __tlHost）身份提示词与工具能力同步给 agent
+	a.agent.SetTools(tools)
+	if hostOpt != nil {
+		a.agent.SetHostAvailable(true)
+	}
 	a.orch = agentcore.NewOrchestrator(a.client, a.router, a.index, a.buildEmbedder(), tools)
 
 	// 暴露 API
@@ -280,6 +285,7 @@ func (a *app) jsSetConfig(this js.Value, args []js.Value) interface{} {
 	a.cfg = llm.MergeConfig([]byte(args[0].String()))
 	a.client.SetConfig(a.cfg)
 	a.agent.SetEmbedder(a.buildEmbedder())
+	a.agent.MarkMcpDirty() // MCP 配置可能变化，下次对话前重新连接
 	a.persistConfig()
 	return js.ValueOf(true)
 }
@@ -291,9 +297,10 @@ type chatPayload struct {
 	Route    string                `json:"route"` // 手动指定通道：local / cloud，空则智能路由
 	Model    string                `json:"model"` // 手动指定模型名
 	Images   []string              `json:"images"`
-	Packs    []agentcore.SkillPack `json:"packs"`          // 技能市场启用的技能包，注入系统提示词
-	Memories []string              `json:"memories"`       // 用户长期记忆，注入系统提示词
-	Mode     string                `json:"mode,omitempty"` // 专用代理模式：空为普通办公助手，"plugin" 为插件开发
+	Packs    []agentcore.SkillPack `json:"packs"`             // 技能市场启用的技能包，注入系统提示词
+	Memories []string              `json:"memories"`          // 用户长期记忆，注入系统提示词
+	Mode     string                `json:"mode,omitempty"`    // 专用代理模式：空为普通办公助手，"plugin" 为插件开发
+	NoTools  bool                  `json:"noTools,omitempty"` // 内部调用（意图判定/记忆提取）不注入工具
 }
 
 // runAsync 在独立 goroutine 中执行异步工作，避免在 JS 回调内阻塞导致死锁。
@@ -324,7 +331,7 @@ func (a *app) jsChat(this js.Value, args []js.Value) interface{} {
 
 			res, err := a.agent.HandleChat(p.Text, p.History, p.Route, p.Model, p.Packs, p.Memories, p.Images, func(s string) {
 				deltaFn.Invoke(js.ValueOf(s))
-			}, p.Mode)
+			}, p.Mode, p.NoTools)
 			if res == nil && err != nil {
 				reject.Invoke(js.ValueOf(err.Error()))
 				return

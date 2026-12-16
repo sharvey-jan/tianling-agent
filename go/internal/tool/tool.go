@@ -102,6 +102,16 @@ func (r *Registry) SetHostEnabled(enabled bool) {
 	r.hostEnabled = enabled
 }
 
+// HasHostTools 报告本机工具（shell_exec）当前是否可用——
+// 仅注册了本机工具且「本机能力」开关开启时为 true。
+func (r *Registry) HasHostTools() bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.Get("shell_exec")
+	return ok
+}
+
 // Add 注册一个工具（同名忽略）。
 func (r *Registry) Add(t Tool) {
 	if _, ok := r.byName[t.Name()]; ok {

@@ -53,7 +53,7 @@ const form = reactive<LLMConfig>(JSON.parse(JSON.stringify(settings.config ?? DE
 
 const tabs = [
   { id: 'route', label: '路由与通道' },
-  { id: 'appearance', label: '外观' },
+  { id: 'appearance', label: '视觉外观' },
   { id: 'local', label: '本地推理' },
   { id: 'cloud', label: '在线推理' },
   { id: 'generate', label: '生成参数' },
@@ -700,7 +700,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <!-- 外观 -->
             <section v-show="active === 'appearance'">
               <div class="pane-head">
-                <h4>外观</h4>
+                <h4>视觉外观</h4>
                 <p class="hint">选择后立即生效并记住；皮肤只改变强调色与底色，不影响数据，深色 / 浅色可与任意皮肤组合。</p>
               </div>
               <div class="appearance-group">
@@ -1236,12 +1236,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .nav {
   width: 156px;
   flex: 0 0 auto;
-  padding: 10px 8px;
+  padding: 8px 8px;
   border-right: 1px solid var(--border);
   background: var(--bg);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 .nav button {
   text-align: left;
@@ -1249,7 +1249,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   background: transparent;
   color: var(--text-2);
   font-size: 13px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   border-radius: 8px;
   position: relative;
 }
@@ -1657,6 +1657,6 @@ h4 { margin: 0 0 5px; font-size: 14px; color: var(--text); }
   .pane { padding: 14px 16px 20px; }
   .modal-foot { padding: 10px 16px; }
   .switch { min-height: 40px; }
-  .nav button { padding: 10px 12px; }
+  .nav button { padding: 8px 12px; }
 }
 </style>

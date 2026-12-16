@@ -3,6 +3,8 @@ package agentcore
 import (
 	"strings"
 	"testing"
+
+	"tianling/agent/internal/llm"
 )
 
 func TestMemoryBlockEmpty(t *testing.T) {
@@ -73,12 +75,13 @@ func TestMemoryBlockTruncatesTotal(t *testing.T) {
 }
 
 func TestSystemPromptWithMemories(t *testing.T) {
-	base := systemPrompt(nil, nil, nil)
+	a := New(llm.NewClient(llm.Config{}), nil, nil, nil)
+	base := a.systemPrompt(nil, nil, nil)
 	if strings.Contains(base, "用户长期记忆") {
 		t.Fatal("无记忆时系统提示词不应包含长期记忆段落")
 	}
-	got := systemPrompt(nil, nil, []string{"用户名是小张，偏好 Markdown 输出"})
-	if !strings.HasPrefix(got, ragHeader) {
+	got := a.systemPrompt(nil, nil, []string{"用户名是小张，偏好 Markdown 输出"})
+	if !strings.HasPrefix(got, ragHeaderFor(a.hasHost.Load(), a.hasHost.Load())) {
 		t.Fatal("记忆注入不应破坏原有的头部规则")
 	}
 	if !strings.Contains(got, "小张") || !strings.Contains(got, "Markdown") {

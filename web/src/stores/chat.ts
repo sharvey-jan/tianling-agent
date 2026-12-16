@@ -297,6 +297,7 @@ export const useChatStore = defineStore('chat', {
       const out = await api.chat(prompt, [], () => {}, {
         route: this.modelRoute || undefined,
         model: this.modelOverride || undefined,
+        noTools: true,
       })
       const ans = out.result?.answer ?? ''
       const saysOrch = /ORCHESTRATE/i.test(ans)
@@ -438,7 +439,7 @@ export const useChatStore = defineStore('chat', {
           '【助手回复】' + excerpt(replyText, 1200),
         ].join('\n')
         // 绕过 chat store 直接裸调 api.chat：不占用 sending 状态，可与会话并行；不带 images/packs，避免打断或叠加成本
-        const out = await api.chat(prompt, [], () => {}, {})
+        const out = await api.chat(prompt, [], () => {}, { noTools: true })
         const items = parseMemoryExtract(out.result?.answer ?? '')
         // 逐条去重（完全相同文本跳过）后入库
         for (const item of items) memoryStore.add(item, 'auto')

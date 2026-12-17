@@ -381,19 +381,94 @@ interface QuoteRef {
 }
 const quotes = ref<QuoteRef[]>([])
 let quoteSeq = 0
-/** 是否跟随到底部：仅当用户本来就停留在底部时才自动滚动 */
+/** 距底部多少像素以内视为「已经在底部」 */
+const BOTTOM_GAP = 48
+/** 是否跟随到底部：用户没有主动上滚时保持跟随 */
 const stick = ref(true)
+/** 用户滚动意图的到期时间：滚轮 / 拖动滚动条 / 触摸 / 键盘操作后的一小段时间内，
+ *  scroll 事件才按「用户在操作」处理；内容撑高、面板折叠等布局变化引发的事件一律忽略 */
+let userUntil = 0
+/** 指针是否按在列表上（按住滚动条拖动、拖选文字时的自动滚动） */
+let pointerDown = false
+/** 程序贴底后预期的 scrollTop：对应 scroll 事件到达时据此判定「这次滚动是我们自己做的」 */
+let expectTop: number | null = null
+
+function atBottom(el: HTMLElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_GAP
+}
+
+/** 记录用户滚动意图；up 表示明确往上翻（滚轮上滚、PageUp 等），且列表确实还能上翻时立即停止跟随 */
+function markUserScroll(up = false) {
+  userUntil = performance.now() + 600
+  const el = scroller.value
+  if (up && el && el.scrollTop > 0) stick.value = false
+}
+function onWheel(e: WheelEvent) {
+  if (e.ctrlKey) return // 缩放手势不算滚动
+  markUserScroll(e.deltaY < 0)
+}
+function onPointerDown() {
+  pointerDown = true
+  markUserScroll()
+}
+function onPointerUp() {
+  pointerDown = false
+}
+function onKeyScroll(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  const up = e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey)
+  markUserScroll(up)
+}
 
 function onScroll() {
   const el = scroller.value
   if (!el) return
-  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  // 程序贴底引发的事件：派发前内容可能又长高了一截，不能按当前间距判成「用户已上滚」
+  const programmatic = expectTop !== null && Math.abs(el.scrollTop - expectTop) < 2
+  expectTop = null
+  if (programmatic) return
+  // 只有用户确实在操作滚动时才重新判定是否贴底：滚回底部即恢复跟随，拖上去即停止跟随
+  if (pointerDown || performance.now() <= userUntil) stick.value = atBottom(el)
 }
-function scrollToBottom() {
+
+/**
+ * 贴底：默认只在用户本来就停留在底部时跟随（stick），用户主动上滚后不再硬滚；
+ * force 用于用户自己发送消息、切换会话等明确需要回到底部的场景。
+ */
+function scrollToBottom(force = false) {
   nextTick(() => {
     const el = scroller.value
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (!force && !stick.value) return
+    const before = el.scrollTop
+    el.scrollTop = el.scrollHeight
+    stick.value = true
+    // scroll 事件是异步派发的：记下预期位置，事件到达时据此区分程序滚动与用户滚动；
+    // 位置没变则不会派发事件，直接清空标记；超时兜底避免标记长期残留
+    if (el.scrollTop !== before) {
+      expectTop = el.scrollTop
+      window.setTimeout(() => {
+        expectTop = null
+      }, 120)
+    } else {
+      expectTop = null
+    }
   })
+}
+
+/** 消息与编排过程的可见内容签名：任何变化都可能撑高列表 */
+function contentSignature(): string {
+  return chat.messages
+    .map((m) => {
+      const o = m.orch
+      if (!o) return `${m.content}${m.streaming ? 1 : 0}`
+      const acts = o.activities
+        .map((a) => `${a.id}${a.status}${a.detail ?? ''}${a.meta ?? ''}${(a.output ?? '').length}`)
+        .join('')
+      const steps = o.steps.map((s) => `${s.status}${(s.output ?? '').length}`).join('')
+      return `${m.content}${m.streaming ? 1 : 0}${acts}${steps}${o.thinking ?? ''}${o.paused ? 1 : 0}`
+    })
+    .join('|')
 }
 
 function send() {
@@ -421,7 +496,8 @@ function send() {
   const imgs = images.value.slice()
   images.value = []
   docs.value = []
-  stick.value = true
+  // 用户自己发送的消息：无论当前滚动位置，都回到底部
+  scrollToBottom(true)
   chat.send(raw, expanded, refs.length ? refs : undefined, imgs.length ? imgs : undefined)
 }
 function onKeydown(e: KeyboardEvent) {
@@ -430,20 +506,11 @@ function onKeydown(e: KeyboardEvent) {
     send()
   }
 }
-watch(() => chat.messages.map((m) => m.content + (m.orch?.steps.map((s) => s.output).join('') ?? '')).join(''), () => {
-  const el = scroller.value
-  if (!el || !stick.value) return
-  // 用户可能刚拖动滚动条而 scroll 事件尚未派发，以当前实际位置为准
-  const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-  if (gap > 60) {
-    stick.value = false
-    return
-  }
-  scrollToBottom()
-})
+// 新内容到达时：只有用户本来就停留在底部才自动贴底，上滚查看历史时不打断
+watch(contentSignature, () => scrollToBottom())
 watch(() => chat.activeId, () => {
-  stick.value = true
-  scrollToBottom()
+  expectTop = null
+  scrollToBottom(true)
 })
 
 /** 普通对话模式下，助手回复以 Markdown 渲染，流式时尾随光标 */
@@ -491,6 +558,8 @@ function expandQuotes(text: string): string {
 function locateQuote(index: number) {
   const el = scroller.value?.querySelector(`[data-msg-index="${index}"]`) as HTMLElement | null
   if (!el) return
+  // 用户主动回看历史消息：之后的流式输出不再把他拽回底部
+  stick.value = false
   el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   el.classList.add('flash')
   window.setTimeout(() => el.classList.remove('flash'), 1200)
@@ -559,6 +628,8 @@ function closeDownloadMenu() {
   modelMenu.value = false
 }
 let offInsertText: (() => void) | null = null
+/** 列表可视高度变化（窗口缩放、输入框长高）时，仍贴底就继续贴底 */
+let scrollerRO: ResizeObserver | undefined
 onMounted(() => {
   document.addEventListener('click', closeDownloadMenu)
   setupVoice()
@@ -568,19 +639,23 @@ onMounted(() => {
     input.value = text
     if (submit) send()
   })
+  scrollerRO = new ResizeObserver(() => scrollToBottom())
+  if (scroller.value) scrollerRO.observe(scroller.value)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeDownloadMenu)
   clearTimeout(hlTimer)
   recognition?.stop()
+  scrollerRO?.disconnect()
+  scrollerRO = undefined
   offInsertText?.()
   offInsertText = null
 })
-// 生成结束后元信息行（来源/工作记录按钮）才渲染，补一次贴底
+// 生成结束后元信息行（来源/工作记录按钮）才渲染，补一次贴底（仍遵循「在底部才跟随」）
 watch(
   () => chat.sending,
   (sending) => {
-    if (!sending && stick.value) scrollToBottom()
+    if (!sending) scrollToBottom()
   },
 )
 
@@ -1032,7 +1107,17 @@ function fmtTime(iso: string) {
       <ThemeToggle />
     </header>
 
-    <div ref="scroller" class="msgs" @scroll="onScroll">
+    <div
+      ref="scroller"
+      class="msgs"
+      @scroll="onScroll"
+      @wheel.passive="onWheel"
+      @pointerdown="onPointerDown"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @pointerleave="onPointerUp"
+      @keydown="onKeyScroll"
+    >
       <div v-if="!chat.messages.length" class="hero rise-in">
         <img class="hero-logo" src="/color-logo.png" alt="" aria-hidden="true" />
         <h1 class="hero-title display">
@@ -1097,7 +1182,7 @@ function fmtTime(iso: string) {
             @click="onMdClick"
           />
           <div v-else-if="m.orch && !m.streaming" class="text o-wait">
-            任务已执行完成，但模型未返回可展示的文本结果；可展开上方「智能体运行」查看各步骤产出。
+            任务已执行完成，但模型未返回可展示的文本结果；可展开上方「执行过程」查看各步骤产出。
           </div>
           <div v-else-if="m.orch && m.streaming" class="text o-wait">
             多智能体正在规划任务<span class="cursor">▍</span>

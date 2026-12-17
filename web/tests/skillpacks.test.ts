@@ -30,8 +30,8 @@ describe('parseSkillPackJSON', () => {
 })
 
 describe('SKILL_TEMPLATES', () => {
-  it('至少提供 5 个内置模板', () => {
-    expect(SKILL_TEMPLATES.length).toBeGreaterThanOrEqual(5)
+  it('至少提供 12 个内置模板', () => {
+    expect(SKILL_TEMPLATES.length).toBeGreaterThanOrEqual(12)
   })
 
   it('每个模板字段完整且 id 唯一', () => {

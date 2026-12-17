@@ -42,8 +42,9 @@ function remove(i: number) {
 function validate(): string {
   for (const s of servers.value) {
     if (!s.url.trim() && !s.name.trim()) continue
-    if (!/^https?:\/\//i.test(s.url.trim())) {
-      return `服务「${s.name || '未命名'}」地址需以 http(s):// 开头`
+    const url = s.url.trim()
+    if (!/^https?:\/\//i.test(url) && !url.startsWith('/api/')) {
+      return `服务「${s.name || '未命名'}」地址需以 http(s):// 或 /api/ 开头`
     }
     if (s.headers.trim()) {
       try {

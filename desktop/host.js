@@ -53,8 +53,9 @@ function getMode() {
   return mode
 }
 
-/** 主进程发起审批；grantKey 命中会话授权时直接放行。 */
+/** 主进程发起审批；完全控制模式与 grantKey 命中会话授权时直接放行。 */
 function requestApproval(kind, title, detail, grantKey) {
+  if (mode === 'full') return Promise.resolve(true)
   if (grantKey && sessionGrants.has(grantKey)) return Promise.resolve(true)
   const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
   if (!win) return Promise.resolve(false)
@@ -416,7 +417,7 @@ function setMode(next) {
     return requestApproval(
       'mode',
       '启用完全控制',
-      '完全控制模式下，智能体可读写、查找本机任意磁盘文件（命令仍需逐次确认）。确定启用？',
+      '完全控制模式下，智能体可读写、查找本机任意磁盘文件，并直接执行本机命令与桌面 / 模拟器自动化操作（不再逐次确认）。确定启用？',
       null,
     ).then((ok) => {
       if (!ok) return mode

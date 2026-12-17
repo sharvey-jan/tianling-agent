@@ -36,7 +36,7 @@ func hostTools(h HostCaller) []Tool {
 			op:   "command",
 			name: "shell_exec",
 			desc: "在用户本机执行 Shell 命令并返回输出（Windows 为 PowerShell/CMD，macOS/Linux 为 sh）。" +
-				"仅在用户开启「本机能力」后可用，执行前会请求审批；命令需要明确、可复现，避免交互式或长时间运行的程序。",
+				"仅在用户开启「本机能力」后可用；「需审批」模式下执行前会请求用户确认，「完全控制」模式下直接执行；命令需要明确、可复现，避免交互式或长时间运行的程序。",
 			schema: `{"type":"object","properties":{` +
 				`"command":{"type":"string","description":"要执行的命令，例如 Get-ChildItem C:\\\\"} ,` +
 				`"shell":{"type":"string","enum":["powershell","cmd"],"description":"解释器，默认 powershell"},` +

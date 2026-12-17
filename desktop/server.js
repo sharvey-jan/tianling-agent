@@ -63,6 +63,8 @@ const PROXY_RULES = [
   { prefix: '/api/mimo', target: 'https://api.xiaomimimo.com', rewrite: (p) => p.replace(/^\/api\/mimo/, '') },
   // 内置桌面操作 MCP（Electron 主进程 stdio→HTTP 桥）
   { prefix: '/api/host-mcp', target: 'http://127.0.0.1:17392', rewrite: (p) => p.replace(/^\/api\/host-mcp/, '/mcp') },
+  // 内置 Android 模拟器 ADB MCP（Electron 主进程 adb 桥）
+  { prefix: '/api/adb-mcp', target: 'http://127.0.0.1:17393', rewrite: (p) => p.replace(/^\/api\/adb-mcp/, '/mcp') },
 ]
 
 const proxy = httpProxy.createProxyServer({ changeOrigin: true, secure: true, xfwd: false })

@@ -12,6 +12,7 @@ const path = require('path')
 const { startServer } = require('./server')
 const { initHost } = require('./host')
 const { startMcpBridge, stopMcpBridge } = require('./mcp-bridge')
+const { startAdbMcpBridge, stopAdbMcpBridge } = require('./adb-mcp')
 const { initUpdater } = require('./updater')
 
 process.on('uncaughtException', (err) => console.error('[tianling] uncaughtException：', err))
@@ -107,6 +108,12 @@ if (!gotLock) {
     } catch (e) {
       console.error('[tianling] 桌面操作 MCP 启动失败：', e)
     }
+    // Android 模拟器 ADB MCP 桥：全平台可用（依赖本机 adb）
+    try {
+      await startAdbMcpBridge()
+    } catch (e) {
+      console.error('[tianling] ADB MCP 启动失败：', e)
+    }
     createWindow()
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -119,6 +126,7 @@ if (!gotLock) {
       localServer = null
     }
     stopMcpBridge()
+    stopAdbMcpBridge()
     app.quit()
   })
 
@@ -128,5 +136,6 @@ if (!gotLock) {
       localServer = null
     }
     stopMcpBridge()
+    stopAdbMcpBridge()
   })
 }

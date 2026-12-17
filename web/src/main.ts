@@ -13,6 +13,7 @@ import { usePlanReviewStore } from './stores/planReview'
 import { useHostStore } from './stores/host'
 import { useUpdateStore } from './stores/update'
 import { initTheme } from './utils/theme'
+import { mergeDesktopMcp } from './utils/hostMcp'
 import { PRODUCT_TITLE } from './config/app'
 
 document.title = PRODUCT_TITLE
@@ -50,7 +51,7 @@ const settings = useSettingsStore(pinia)
 // 桌面本机能力：读取权限模式、订阅审批请求；浏览器环境为 no-op
 const host = useHostStore(pinia)
 host.bindApprovals()
-void host.load()
+const hostReady = host.load()
 
 // 桌面在线更新：订阅后台检查/下载状态；浏览器环境为 no-op
 const updates = useUpdateStore(pinia)
@@ -59,9 +60,16 @@ void updates.load()
 
 loadWasm()
   .then(async () => {
+    await hostReady
     await settings.load()
     settings.ready = true
     host.syncKernel()
+    // 迁移：旧版本仅合并了「Windows 桌面操作」，本机能力开启时补上内置 ADB 模拟器 MCP
+    if (host.supported && settings.config && host.mode !== 'off') {
+      const cur = settings.config.mcpServers ?? ''
+      const merged = mergeDesktopMcp(cur, true, host.isWindows)
+      if (merged !== cur) await settings.save({ ...settings.config, mcpServers: merged })
+    }
   })
   .catch((e) => {
     settings.bootError = (e as Error).message || String(e)

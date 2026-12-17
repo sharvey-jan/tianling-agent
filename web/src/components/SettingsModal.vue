@@ -249,7 +249,7 @@ const hostBusy = ref(false)
 const hostOptions: { id: HostMode; label: string; desc: string }[] = [
   { id: 'off', label: '关闭', desc: '智能体不能访问本机命令与真实文件。' },
   { id: 'ask', label: '需审批', desc: '文件读写、查找与命令执行前都会弹窗确认。' },
-  { id: 'full', label: '完全控制', desc: '任意磁盘文件可读写查找（免确认）；命令仍需逐次确认。' },
+  { id: 'full', label: '完全控制', desc: '任意磁盘文件可读写查找，命令与桌面 / 模拟器操作均直接执行（免逐次确认）。' },
 ]
 watch(
   () => settings.settingsOpen,
@@ -274,7 +274,7 @@ watch(
 async function syncDesktopMcp(enabled: boolean) {
   const cfg = settings.config
   if (!cfg) return
-  const merged = mergeDesktopMcp(cfg.mcpServers, enabled)
+  const merged = mergeDesktopMcp(cfg.mcpServers, enabled, host.isWindows)
   if (merged === cfg.mcpServers) return
   await settings.save({ ...cfg, mcpServers: merged })
   form.mcpServers = merged
@@ -290,7 +290,7 @@ async function pickHostMode(next: HostMode) {
       toast.info('已取消切换本机能力模式')
       return
     }
-    await syncDesktopMcp(applied !== 'off' && host.isWindows)
+    await syncDesktopMcp(applied !== 'off')
     toast.success(
       applied === 'off' ? '本机能力已关闭' : applied === 'ask' ? '已启用本机能力（需审批）' : '已启用完全控制',
     )
@@ -1112,12 +1112,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </button>
               </div>
               <p class="hint host-tip">
-                Windows 下开启后会自动接入内置「Windows 桌面操作」MCP（仅工作模式加载）；macOS / Linux 暂不支持桌面操作 MCP。
+                开启后会自动接入内置「Android ADB 模拟器」MCP；Windows 下还会接入「Windows 桌面操作」MCP。ADB 操控需要本机已安装 adb（Android SDK Platform-Tools 或模拟器自带 adb 并加入 PATH，可用环境变量 TIANLING_ADB_PATH 指定），各模拟器端口不同时可让智能体自动探测常见端口。
               </p>
               <ul class="privacy">
                 <li><b>命令</b>：PowerShell / CMD 执行，默认 30 秒超时，输出超限会截断。</li>
                 <li><b>文件</b>：不提供删除能力；读写与搜索结果有大小/数量上限。</li>
-                <li><b>审批</b>：「本次运行始终允许」只对当前这次工作模式有效。</li>
+                <li><b>审批</b>：「需审批」模式下命令、桌面与模拟器操作每次弹窗确认；「完全控制」模式下不再逐次确认。</li>
+                <li><b>模拟器</b>：通过 adb 操控已连接的手机 / 模拟器，支持自动连接常见端口、安装应用、UI 抓取、点击滑动输入与截屏。</li>
               </ul>
             </section>
 

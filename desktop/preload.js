@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('__tlHost', {
   mode: () => ipcRenderer.invoke('host:mode:get'),
   setMode: (mode) => ipcRenderer.invoke('host:mode:set', mode),
   run: (op, args) => ipcRenderer.invoke('host:run', op, args),
+  /** 原生目录选择框：供对话页指定当前会话的项目目录 */
+  pickDir: () => ipcRenderer.invoke('host:pick-dir'),
   resetSession: () => ipcRenderer.invoke('host:reset-session'),
   onApproval: (callback) => {
     if (typeof callback !== 'function') return () => {}

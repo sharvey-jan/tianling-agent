@@ -1,6 +1,7 @@
 package agentcore
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -97,6 +98,8 @@ type fakeAgentClient struct {
 	responses []fakeAgentResp
 	calls     int
 	reqs      []llm.ChatRequest
+	// firstErr 非空时第一次调用直接失败（用于验证摘要失败后的降级）
+	firstErr error
 }
 
 type fakeAgentResp struct {
@@ -115,6 +118,9 @@ func (f *fakeAgentClient) StreamChatTools(_ llm.Provider, req llm.ChatRequest, o
 	f.reqs = append(f.reqs, req)
 	idx := f.calls
 	f.calls++
+	if idx == 0 && f.firstErr != nil {
+		return "", nil, llm.Usage{}, f.firstErr
+	}
 	if idx >= len(f.responses) {
 		return "", nil, llm.Usage{}, nil
 	}
@@ -300,5 +306,179 @@ func TestBuildMessagesPluginMode(t *testing.T) {
 	last := msgs[len(msgs)-1]
 	if last.Role != "user" || last.Content != "再加个提示音" || len(last.Images) != 1 {
 		t.Fatalf("末条应为携带图片的当前输入，got %+v", last)
+	}
+}
+
+// TestSystemPromptWorkDir：设置会话工作目录后系统提示词应说明默认目录；未设置时不出现。
+func TestSystemPromptWorkDir(t *testing.T) {
+	a := New(llm.NewClient(llm.Config{}), nil, nil, nil)
+	if strings.Contains(a.systemPrompt(nil, nil, nil), "工作目录") {
+		t.Fatal("未设置工作目录时提示词不应提到工作目录")
+	}
+	a.SetWorkDir(`F:\proj`)
+	got := a.systemPrompt(nil, nil, nil)
+	if !strings.Contains(got, `【当前会话工作目录】F:\proj`) {
+		t.Fatalf("提示词应包含工作目录，got %q", got)
+	}
+	a.SetWorkDir("  ")
+	if a.WorkDir() != "" || strings.Contains(a.systemPrompt(nil, nil, nil), "工作目录") {
+		t.Fatal("空白工作目录应视为未设置")
+	}
+}
+
+// longHistory 构造一段远超上下文预算的会话历史。
+func longHistory(n int) []llm.Message {
+	history := make([]llm.Message, 0, n)
+	for i := 0; i < n; i++ {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		history = append(history, llm.Message{Role: role, Content: strings.Repeat("历史内容", 3000)})
+	}
+	return history
+}
+
+// TestHandleChatCompactsOverloadedHistory：历史超出预算时先调用模型生成摘要，
+// 压缩后的请求 = 系统提示 + 摘要 + 最近若干条消息 + 当前输入，并向前端回报压缩记录。
+func TestHandleChatCompactsOverloadedHistory(t *testing.T) {
+	const n = 16
+	fc := &fakeAgentClient{
+		config: llm.DefaultConfig(),
+		responses: []fakeAgentResp{
+			{text: "用户正在做 X，已完成 Y。"},
+			{text: "最终回答"},
+		},
+	}
+	a := New(nil, nil, nil, nil)
+	a.client = fc
+
+	res, err := a.HandleChat("继续", longHistory(n), "cloud", "test-model", nil, nil, nil, nil, "", true)
+	if err != nil {
+		t.Fatalf("HandleChat 失败：%v", err)
+	}
+	if res.Answer != "最终回答" {
+		t.Fatalf("回答应为模型最终文本，got %q", res.Answer)
+	}
+	if fc.calls != 2 {
+		t.Fatalf("应先摘要再对话，共调用模型 2 次，got %d", fc.calls)
+	}
+	// 第一次请求是摘要请求：不带工具，系统提示为压缩器
+	if len(fc.reqs[0].Tools) != 0 {
+		t.Fatal("摘要请求不应携带工具定义")
+	}
+	if !strings.Contains(fc.reqs[0].Messages[0].Content, "压缩器") {
+		t.Fatalf("摘要请求应使用压缩提示词，got %q", fc.reqs[0].Messages[0].Content)
+	}
+	// 第二次请求：系统 + 摘要 + 最近消息（含当前输入）
+	msgs := fc.reqs[1].Messages
+	if len(msgs) != compactKeepRecent+2 {
+		t.Fatalf("压缩后消息数应为 %d，got %d", compactKeepRecent+2, len(msgs))
+	}
+	if !strings.Contains(msgs[1].Content, summaryPrefix) || !strings.Contains(msgs[1].Content, "用户正在做 X") {
+		t.Fatalf("第二条应为带前缀的摘要，got %q", msgs[1].Content)
+	}
+	if msgs[len(msgs)-1].Content != "继续" {
+		t.Fatalf("末条应为当前输入，got %q", msgs[len(msgs)-1].Content)
+	}
+	if res.Compacted == nil {
+		t.Fatal("应回报压缩记录")
+	}
+	wantFolded := n - compactKeepRecent + 1
+	if res.Compacted.Folded != wantFolded {
+		t.Fatalf("应折叠 %d 条历史，got %d", wantFolded, res.Compacted.Folded)
+	}
+	if res.Compacted.After >= res.Compacted.Before {
+		t.Fatalf("压缩后 token 应下降：%d -> %d", res.Compacted.Before, res.Compacted.After)
+	}
+}
+
+// TestHandleChatUnderBudgetNoCompaction：未超预算时不压缩、不额外调用模型。
+func TestHandleChatUnderBudgetNoCompaction(t *testing.T) {
+	fc := &fakeAgentClient{
+		config:    llm.DefaultConfig(),
+		responses: []fakeAgentResp{{text: "回答"}},
+	}
+	a := New(nil, nil, nil, nil)
+	a.client = fc
+
+	history := []llm.Message{{Role: "user", Content: "你好"}, {Role: "assistant", Content: "在"}}
+	res, err := a.HandleChat("继续", history, "cloud", "test-model", nil, nil, nil, nil, "", true)
+	if err != nil {
+		t.Fatalf("HandleChat 失败：%v", err)
+	}
+	if res.Compacted != nil || fc.calls != 1 {
+		t.Fatalf("未超预算不应压缩：compacted=%v calls=%d", res.Compacted, fc.calls)
+	}
+	if len(fc.reqs[0].Messages) != len(history)+2 {
+		t.Fatalf("未压缩时历史应原样携带，got %d 条", len(fc.reqs[0].Messages))
+	}
+}
+
+// TestHandleChatCompactionFallsBackToClipping：摘要调用失败时退化为规则截断，对话照常进行。
+func TestHandleChatCompactionFallsBackToClipping(t *testing.T) {
+	fc := &fakeAgentClient{
+		config:    llm.DefaultConfig(),
+		firstErr:  errors.New("摘要服务不可用"),
+		responses: []fakeAgentResp{{}, {text: "最终回答"}},
+	}
+	a := New(nil, nil, nil, nil)
+	a.client = fc
+
+	res, err := a.HandleChat("继续", longHistory(16), "cloud", "test-model", nil, nil, nil, nil, "", true)
+	if err != nil {
+		t.Fatalf("摘要失败不应中断对话：%v", err)
+	}
+	if res.Answer != "最终回答" {
+		t.Fatalf("回答应为模型最终文本，got %q", res.Answer)
+	}
+	if res.Compacted != nil {
+		t.Fatal("摘要失败时不应回报摘要压缩记录")
+	}
+	msgs := fc.reqs[1].Messages
+	if len(msgs) != 18 {
+		t.Fatalf("规则截断不丢弃消息，got %d 条", len(msgs))
+	}
+	if !strings.Contains(msgs[1].Content, "已压缩") {
+		t.Fatalf("较早消息应被截断，got %q", msgs[1].Content[:40])
+	}
+	if msgs[len(msgs)-1].Content != "继续" {
+		t.Fatalf("末条应为当前输入，got %q", msgs[len(msgs)-1].Content)
+	}
+}
+
+// TestCompactChatKeepsToolPairing：工具循环内压缩时，摘要之后不得残留孤立的工具结果。
+func TestCompactChatKeepsToolPairing(t *testing.T) {
+	long := strings.Repeat("x", 60000)
+	call := llm.ToolCall{ID: "c1"}
+	call.Function.Name = "pc_read_file"
+	msgs := []llm.Message{
+		{Role: "system", Content: "s"},
+		{Role: "assistant", Content: "", ToolCalls: []llm.ToolCall{call}},
+		{Role: "tool", ToolCallID: "c1", Content: long},
+		{Role: "user", Content: long},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "a"},
+		{Role: "assistant", Content: "b"},
+		{Role: "user", Content: "继续"},
+	}
+	fc := &fakeAgentClient{
+		config:    llm.DefaultConfig(),
+		responses: []fakeAgentResp{{text: "摘要正文"}},
+	}
+	a := New(nil, nil, nil, nil)
+	a.client = fc
+
+	out, info, _ := a.compactChat(llm.ProviderCloud, "test-model", msgs)
+	if info == nil || info.Folded != 2 {
+		t.Fatalf("应折叠工具调用与工具结果两条消息，got %+v", info)
+	}
+	if out[0].Content != "s" || !strings.Contains(out[1].Content, summaryPrefix) {
+		t.Fatalf("应保留系统提示并插入摘要，got %+v", out[:2])
+	}
+	for _, m := range out[2:] {
+		if m.Role == "tool" {
+			t.Fatalf("摘要之后不应残留孤立的工具结果，got %+v", out)
+		}
 	}
 }

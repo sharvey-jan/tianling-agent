@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tianling/agent/internal/llm"
@@ -53,6 +54,9 @@ type Orchestrator struct {
 	// memories 用户长期记忆，每次运行前由入口层设置，注入 Worker 的系统提示词（Planner 不需要）。
 	memories []string
 
+	// workDir 当前会话工作目录（string，原子值）：注入 Worker 系统提示词，空串表示不指定。
+	workDir atomic.Value
+
 	// 暂停控制：Pause() 置位后，执行流在下一个安全暂停点（步骤边界 / 工具轮次边界）
 	// 推送 EvPaused 并阻塞，直到 Resume() 或停止信号。Pause/Resume 与 Run 在不同
 	// goroutine（JS 同步回调）中调用，用互斥锁保护。
@@ -79,6 +83,17 @@ func (o *Orchestrator) SetSkillPacks(packs []SkillPack) {
 // SetMemories 设置本次运行注入的用户长期记忆（每次运行前按 payload 设置）。
 func (o *Orchestrator) SetMemories(memories []string) {
 	o.memories = memories
+}
+
+// SetWorkDir 设置当前会话的工作目录（空串表示不指定）。
+func (o *Orchestrator) SetWorkDir(dir string) { o.workDir.Store(strings.TrimSpace(dir)) }
+
+// WorkDir 当前会话工作目录（未设置时为空串）。
+func (o *Orchestrator) WorkDir() string {
+	if v, ok := o.workDir.Load().(string); ok {
+		return v
+	}
+	return ""
 }
 
 // ---- 暂停 / 继续 ----
@@ -613,18 +628,36 @@ func estTokens(msgs []llm.Message) int {
 
 // compactMessages 在估算 token 超过预算 70% 时压缩较早的中间过程：
 // 保留系统提示与最近若干条消息，将更早的工具结果与助手输出截断为摘要。
-// 返回压缩后的消息；需要压缩时会向前端推送一条「压缩上下文」活动。
+// 返回压缩后的消息；确实压缩了内容时会向前端推送一条「压缩上下文」活动。
 func (o *Orchestrator) compactMessages(msgs []llm.Message, onEvent func(evType, payload string)) []llm.Message {
 	before := estTokens(msgs)
 	if before < int(float64(contextBudgetTokens)*compactTriggerRatio) {
 		return msgs
 	}
-	keepFrom := len(msgs) - compactKeepRecent
+	out := clipOldMessages(msgs, compactKeepRecent)
+	after := estTokens(out)
+	if after < before {
+		emitActivity(onEvent, Activity{
+			ID:     "compact",
+			Kind:   "context",
+			Title:  "压缩上下文",
+			Detail: "较早的中间过程已折叠，保留结论与最近对话",
+			Meta:   fmt.Sprintf("%.1fk → %.1fk tokens", float64(before)/1000, float64(after)/1000),
+			Status: "done",
+		})
+	}
+	return out
+}
+
+// clipOldMessages 规则截断：保留系统提示与最近 keepRecent 条消息，
+// 更早的工具结果、助手输出与用户内容按字数截断为摘要。
+// 只缩短内容、不丢弃消息，工具调用与工具结果的配对保持有效。
+func clipOldMessages(msgs []llm.Message, keepRecent int) []llm.Message {
+	keepFrom := len(msgs) - keepRecent
 	if keepFrom < 0 {
 		keepFrom = 0
 	}
 	out := make([]llm.Message, 0, len(msgs))
-	compacted := false
 	for i, m := range msgs {
 		if i >= keepFrom || m.Role == "system" {
 			out = append(out, m)
@@ -634,31 +667,17 @@ func (o *Orchestrator) compactMessages(msgs []llm.Message, onEvent func(evType, 
 		case "tool":
 			if len([]rune(m.Content)) > 240 {
 				m.Content = clip(m.Content, 240) + "…（更早的工具结果已压缩）"
-				compacted = true
 			}
 		case "assistant":
 			if len([]rune(m.Content)) > 400 {
 				m.Content = clip(m.Content, 400) + "…（更早的中间输出已压缩）"
-				compacted = true
 			}
 		default:
 			if len([]rune(m.Content)) > 800 {
 				m.Content = clip(m.Content, 800) + "…（较早内容已压缩）"
-				compacted = true
 			}
 		}
 		out = append(out, m)
-	}
-	if compacted {
-		after := estTokens(out)
-		emitActivity(onEvent, Activity{
-			ID:     "compact",
-			Kind:   "context",
-			Title:  "压缩上下文",
-			Detail: "较早的中间过程已折叠，保留结论与最近对话",
-			Meta:   fmt.Sprintf("%.1fk → %.1fk tokens", float64(before)/1000, float64(after)/1000),
-			Status: "done",
-		})
 	}
 	return out
 }
@@ -775,6 +794,8 @@ func (o *Orchestrator) runWorker(task string, plan *planJSON, idx int, prevOutpu
 	sys += skillPackBlock(o.skillPacks)
 	// 长期记忆注入：Worker 感知跨会话的用户偏好与关键事实（Planner 不需要）
 	sys += memoryBlock(o.memories)
+	// 会话工作目录：Worker 的本机工具据此取默认目录
+	sys += workDirBlock(o.WorkDir())
 	if histCtx != "" {
 		sys += "\n\n【对话历史】（此前会话背景，供参考）\n" + histCtx
 	}

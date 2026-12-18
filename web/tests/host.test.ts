@@ -23,6 +23,8 @@ const handlers: Record<string, (...args: any[]) => any> = {}
 const appEvents: Record<string, () => void> = {}
 let reply: 'once' | 'session' | 'deny' | null = 'once'
 let windows: any[] = []
+/** 目录选择框的预设结果（默认用户取消） */
+let pickResult: { canceled: boolean; filePaths: string[] } = { canceled: true, filePaths: [] }
 
 const fakeWin = {
   isDestroyed: () => false,
@@ -49,6 +51,9 @@ const fakeElectron = {
     on: () => {},
   },
   BrowserWindow: { getAllWindows: () => windows },
+  dialog: {
+    showOpenDialog: async () => pickResult,
+  },
 }
 
 const requireCjs = createRequire(import.meta.url)
@@ -252,4 +257,18 @@ describe('本机能力：路径与文件', () => {
     expect(big.truncated).toBe(true)
     expect(big.output.length).toBeLessThanOrEqual(64 * 1024)
   }, 30000)
+})
+
+describe('会话项目目录：原生目录选择框', () => {
+  it('选定目录返回路径，用户取消返回 canceled', async () => {
+    pickResult = { canceled: false, filePaths: ['F:\\proj'] }
+    expect(await handlers['host:pick-dir']()).toEqual({ ok: true, path: 'F:\\proj' })
+
+    pickResult = { canceled: true, filePaths: [] }
+    expect(await handlers['host:pick-dir']()).toEqual({ ok: false, canceled: true })
+
+    // 选择框异常时按失败返回，不抛出
+    pickResult = { canceled: false, filePaths: [] }
+    expect(await handlers['host:pick-dir']()).toEqual({ ok: false, canceled: true })
+  })
 })

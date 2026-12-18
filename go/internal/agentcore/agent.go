@@ -33,6 +33,8 @@ type Agent struct {
 	hasHost  atomic.Bool // 桌面端（Electron preload 注入 __tlHost）为 true，影响身份提示词
 	mcpDirty atomic.Bool // MCP 配置变更后置脏，下次对话前重新连接 MCP 服务
 	mcpOnce  atomic.Bool // 本次会话是否已成功加载过 MCP（避免每轮重复连接）
+	// workDir 当前会话工作目录（string，原子值）：注入系统提示词，空串表示不指定。
+	workDir atomic.Value
 }
 
 // New 创建智能体。
@@ -49,6 +51,17 @@ func (a *Agent) SetTools(t *tool.Registry) { a.tools = t }
 // SetHostAvailable 标记桌面端环境（preload 已注入 __tlHost）。
 func (a *Agent) SetHostAvailable(v bool) { a.hasHost.Store(v) }
 
+// SetWorkDir 设置当前会话的工作目录（空串表示不指定）。
+func (a *Agent) SetWorkDir(dir string) { a.workDir.Store(strings.TrimSpace(dir)) }
+
+// WorkDir 当前会话工作目录（未设置时为空串）。
+func (a *Agent) WorkDir() string {
+	if v, ok := a.workDir.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 // MarkMcpDirty MCP 配置变更后调用，下次对话前重新连接 MCP 服务。
 func (a *Agent) MarkMcpDirty() { a.mcpDirty.Store(true) }
 
@@ -58,6 +71,19 @@ type ChatResult struct {
 	Route  llm.Decision `json:"route"`
 	Hits   []rag.Hit    `json:"hits"`
 	Usage  llm.Usage    `json:"usage"` // 本次对话的 token 用量（真实 usage，缺失时为估算值）
+	// Compacted 本轮发生上下文自动压缩时非空（未触发压缩时省略）。
+	Compacted *Compaction `json:"compacted,omitempty"`
+}
+
+// Compaction 上下文自动压缩的记录：较早的消息被模型压成一段摘要。
+type Compaction struct {
+	Before int `json:"before"` // 压缩前估算 token
+	After  int `json:"after"`  // 压缩后估算 token
+	// Folded 被摘要替换的历史消息条数。前端据此记住摘要，后续轮次只携带摘要与压缩点之后的消息；
+	// 工具循环内的压缩不对应会话历史，为 0。
+	Folded int `json:"folded"`
+	// Summary 摘要消息正文（已带「历史对话摘要」前缀，可直接作为一条消息回传）。
+	Summary string `json:"summary"`
 }
 
 // HandleChat 处理一轮对话：
@@ -108,6 +134,10 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 
 	// 4. 流式生成（主选失败时降级另一端）。
 	// 普通对话同样接入工具循环：桌面端可调用本机/MCP 工具，浏览器端有内置工具。
+	// 上下文过载时先把较早的历史交给模型压成摘要，避免超出模型上下文窗口。
+	msgs, compacted, compactUsage := a.compactChat(decision.Provider, decision.Model, msgs)
+	var usage llm.Usage
+	usage.Add(compactUsage)
 	req := llm.ChatRequest{
 		Model:       decision.Model,
 		Messages:    msgs,
@@ -121,7 +151,11 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 			}
 		}
 	}
-	answer, usage, err := a.chatOnce(decision.Provider, req, onDelta)
+	answer, chatUsage, loopCompacted, err := a.chatOnce(decision.Provider, req, onDelta)
+	usage.Add(chatUsage)
+	if compacted == nil {
+		compacted = loopCompacted
+	}
 	if err != nil && decision.Provider != "" {
 		var fallback llm.Provider
 		if decision.Provider == llm.ProviderLocal {
@@ -136,17 +170,18 @@ func (a *Agent) HandleChat(text string, history []llm.Message, route string, mod
 		req.Model = fbModel
 		var fbUsage llm.Usage
 		var fbErr error
-		answer, fbUsage, fbErr = a.chatOnce(fallback, req, onDelta)
+		answer, fbUsage, _, fbErr = a.chatOnce(fallback, req, onDelta)
 		if fbErr != nil {
-			return &ChatResult{Answer: answer, Route: decision, Hits: hits, Usage: usage},
+			return &ChatResult{Answer: answer, Route: decision, Hits: hits, Usage: usage, Compacted: compacted},
 				fmt.Errorf("主通道(%s)与降级通道均失败: %v / %v", decision.Provider, err, fbErr)
 		}
 		usage = fbUsage
+		usage.Add(compactUsage)
 		decision.Reason += "（已降级）"
 		decision.Provider = fallback
 		decision.Model = fbModel
 	}
-	return &ChatResult{Answer: answer, Route: decision, Hits: hits, Usage: usage}, err
+	return &ChatResult{Answer: answer, Route: decision, Hits: hits, Usage: usage, Compacted: compacted}, err
 }
 
 // prepareTools 按需连接 MCP 服务：配置变更（mcpDirty）或本次会话尚未连接过时执行。
@@ -223,22 +258,36 @@ func appendToolImages(msgs []llm.Message, imgs []string) []llm.Message {
 
 // chatOnce 执行一次对话生成：req.Tools 非空时启用工具调用循环——
 // 模型请求工具则执行并把结果回传，直到模型给出最终文本或达到轮次上限。
-func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta func(string)) (string, llm.Usage, error) {
+// 返回本轮工具循环内的压缩记录（未发生压缩时为 nil）。
+func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta func(string)) (string, llm.Usage, *Compaction, error) {
 	if len(req.Tools) == 0 {
-		return a.client.StreamChat(provider, req, onDelta)
+		out, usage, err := a.client.StreamChat(provider, req, onDelta)
+		return out, usage, nil, err
 	}
 	var total llm.Usage
 	var answer string
+	var compacted *Compaction
 	callsMade := 0
 	for round := 0; round < chatMaxToolRounds; round++ {
+		// 工具结果不断累积：超过预算时压缩较早的中间过程
+		msgs, info, compactUsage := a.compactChat(provider, req.Model, req.Messages)
+		total.Add(compactUsage)
+		req.Messages = msgs
+		if info != nil {
+			// 工具循环内的压缩不对应会话历史：前端不据此改写历史
+			info.Folded = 0
+			if compacted == nil {
+				compacted = info
+			}
+		}
 		out, calls, usage, err := a.client.StreamChatTools(provider, req, onDelta)
 		total.Add(usage)
 		if err != nil {
-			return answer, total, err
+			return answer, total, compacted, err
 		}
 		answer = out
 		if len(calls) == 0 {
-			return answer, total, nil
+			return answer, total, compacted, nil
 		}
 		// 记录助手消息（含工具调用），执行后把结果回传给模型继续生成
 		req.Messages = append(req.Messages, llm.Message{Role: "assistant", Content: out, ToolCalls: calls})
@@ -260,7 +309,7 @@ func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta fun
 			})
 			out, usage, err := a.client.StreamChat(provider, req, onDelta)
 			total.Add(usage)
-			return out, total, err
+			return out, total, compacted, err
 		}
 	}
 	// 轮次耗尽：强制做一次不带工具的收尾生成
@@ -272,9 +321,83 @@ func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta fun
 		})
 		out, usage, err := a.client.StreamChat(provider, req, onDelta)
 		total.Add(usage)
-		return out, total, err
+		return out, total, compacted, err
 	}
-	return answer, total, nil
+	return answer, total, compacted, nil
+}
+
+// summaryPrefix 摘要消息的固定前缀：标识这段内容是压缩后的历史，而非用户原话。
+const summaryPrefix = "【历史对话摘要】（较早的对话已自动压缩，细节可能已省略）\n"
+
+// summarizePrompt 上下文压缩提示词：要求模型保留目标、结论与关键事实。
+const summarizePrompt = `你是对话上下文压缩器。把下面较早的对话压缩成一段中文摘要，供后续对话继续使用。
+要求：
+- 保留用户的目标、已确认的结论、关键事实（文件名、路径、数字、代码与配置要点）以及未完成事项；
+- 省略寒暄、重复与无关细节；
+- 只输出摘要正文，不要标题与解释，不超过 600 字。`
+
+// compactChat 上下文过载时自动压缩：估算 token 超过预算 70% 时，
+// 把较早的消息（不含系统提示与最近若干条）交给模型压成一段摘要。
+// 返回压缩后的消息、压缩记录与摘要调用消耗的用量；未触发压缩时原样返回。
+func (a *Agent) compactChat(provider llm.Provider, model string, msgs []llm.Message) ([]llm.Message, *Compaction, llm.Usage) {
+	before := estTokens(msgs)
+	if before < int(float64(contextBudgetTokens)*compactTriggerRatio) {
+		return msgs, nil, llm.Usage{}
+	}
+	keepFrom := len(msgs) - compactKeepRecent
+	if keepFrom < 2 {
+		return msgs, nil, llm.Usage{}
+	}
+	// 工具结果不能与其工具调用分离：边界落在工具结果上时向后顺延，保证配对完整
+	for keepFrom < len(msgs) && msgs[keepFrom].Role == "tool" {
+		keepFrom++
+	}
+	head := msgs[1:keepFrom]
+	if len(head) == 0 {
+		return msgs, nil, llm.Usage{}
+	}
+	summary, usage, err := a.summarize(provider, model, head)
+	if err != nil || strings.TrimSpace(summary) == "" {
+		// 摘要失败时退化为规则截断，保证对话不因压缩失败而中断
+		return clipOldMessages(msgs, compactKeepRecent), nil, usage
+	}
+	summaryMsg := llm.Message{Role: "user", Content: summaryPrefix + strings.TrimSpace(summary)}
+	out := make([]llm.Message, 0, len(msgs)-len(head)+1)
+	out = append(out, msgs[0], summaryMsg)
+	out = append(out, msgs[keepFrom:]...)
+	return out, &Compaction{Before: before, After: estTokens(out), Folded: len(head), Summary: summaryMsg.Content}, usage
+}
+
+// summarize 调用模型把较早的消息压成一段摘要（不带工具、不流式）。
+func (a *Agent) summarize(provider llm.Provider, model string, head []llm.Message) (string, llm.Usage, error) {
+	var sb strings.Builder
+	for _, m := range head {
+		role := "用户"
+		switch m.Role {
+		case "assistant":
+			role = "助手"
+		case "tool":
+			role = "工具结果"
+		}
+		text := m.Content
+		if len(m.Images) > 0 {
+			text += "（含图片，已省略）"
+		}
+		for _, tc := range m.ToolCalls {
+			text += "\n（调用工具：" + tc.Function.Name + "）"
+		}
+		fmt.Fprintf(&sb, "\n%s：%s", role, text)
+	}
+	req := llm.ChatRequest{
+		Model:       model,
+		Temperature: 0.2,
+		Messages: []llm.Message{
+			{Role: "system", Content: summarizePrompt},
+			{Role: "user", Content: strings.TrimPrefix(sb.String(), "\n")},
+		},
+	}
+	out, usage, err := a.client.StreamChat(provider, req, nil)
+	return out, usage, err
 }
 
 // execChatTool 执行一次对话中的工具调用，返回给模型的结果文本与图片（不产生 UI 活动流）。
@@ -334,7 +457,18 @@ func (a *Agent) systemPrompt(hits []rag.Hit, packs []SkillPack, memories []strin
 	}
 	sb.WriteString(memoryBlock(memories))
 	sb.WriteString(skillPackBlock(packs))
+	sb.WriteString(workDirBlock(a.WorkDir()))
 	return sb.String()
+}
+
+// workDirBlock 会话工作目录提示：告诉模型相对路径的基准目录与默认操作范围。
+func workDirBlock(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return "\n\n【当前会话工作目录】" + dir +
+		"\n执行本机命令、读写/查找本机文件时默认在此目录内进行：命令默认以它为工作目录，" +
+		"工具参数里的相对路径按它解析（用户明确给出绝对路径时以绝对路径为准）。"
 }
 
 // modePlugin 插件开发专用代理模式。

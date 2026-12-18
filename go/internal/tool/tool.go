@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"tianling/agent/internal/llm"
 	"tianling/agent/internal/rag"
@@ -78,6 +79,9 @@ type Registry struct {
 	sb          *sandbox
 	hostTools   []Tool
 	hostEnabled bool
+	// workDir 当前会话工作目录（string）：本机工具的默认目录，空串表示不指定。
+	// 每次对话前由入口层设置，与对话请求可能不在同一 goroutine，用原子值保护。
+	workDir atomic.Value
 }
 
 // NewRegistry 创建注册表并装载内置工具与技能。
@@ -95,10 +99,25 @@ func NewRegistry(opts Options) *Registry {
 
 // registerHost 注册桌面本机工具（命令 / 真实文件系统）。
 func (r *Registry) registerHost(h HostCaller) {
-	for _, t := range hostTools(h) {
+	for _, t := range hostTools(h, r) {
 		r.hostTools = append(r.hostTools, t)
 		r.Add(t)
 	}
+}
+
+// SetWorkDir 设置当前会话的工作目录：本机命令默认在该目录执行，
+// 本机文件工具的相对路径按该目录解析。传空串表示不指定。
+func (r *Registry) SetWorkDir(dir string) { r.workDir.Store(strings.TrimSpace(dir)) }
+
+// WorkDir 当前会话工作目录（未设置时为空串）。
+func (r *Registry) WorkDir() string {
+	if r == nil {
+		return ""
+	}
+	if v, ok := r.workDir.Load().(string); ok {
+		return v
+	}
+	return ""
 }
 
 // SetHostEnabled 控制桌面本机工具是否暴露给模型（关闭后从 Defs/Info 中移除）。

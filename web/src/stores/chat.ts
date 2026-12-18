@@ -14,6 +14,7 @@ import { useSkillPackStore } from './skillpacks'
 import { useMemoryStore, parseMemoryExtract } from './memory'
 import { useHostStore } from './host'
 import { friendlyError } from '../utils/errors'
+import { fmtTokens } from '../utils/format'
 import { kvGet, kvSet } from '../wasm/idb'
 
 export interface ChatItem extends ChatMessage {
@@ -34,6 +35,8 @@ export interface ChatItem extends ChatMessage {
   files?: string[]
   /** 本次回复消耗的 token 用量（编排消息为整次编排的汇总；旧数据无此字段） */
   usage?: Usage
+  /** 本轮回复前自动压缩过上下文（展示「已压缩上下文」徽章） */
+  compacted?: { before: number; after: number }
   /** assistant 消息的发送时间戳（epoch ms）；旧持久化数据无此字段，按日统计时回退会话 createdAt */
   ts?: number
 }
@@ -91,6 +94,10 @@ export interface Session {
   title: string
   createdAt: string
   messages: ChatItem[]
+  /** 会话工作目录（桌面端）：本机命令与文件工具的默认目录 */
+  workDir?: string
+  /** 上下文压缩记录：前 folded 条历史消息已压成 summary，后续轮次只携带摘要与压缩点之后的消息 */
+  compaction?: { folded: number; summary: string }
 }
 
 const KEY = 'sessions'
@@ -188,12 +195,16 @@ export const useChatStore = defineStore('chat', {
     },
     history(): ChatMessage[] {
       const list = this.messages.filter((m) => !m.streaming && !m.failed && m.content)
-      return list.map(({ role, content, quoteContext, images }, i) => ({
+      const mapped = list.map(({ role, content, quoteContext, images }, i) => ({
         role,
         content: quoteContext || content,
         // 图片体积大：仅保留最近 2 条带图消息，避免多轮后 token 成本与存储暴涨
         ...(images?.length && i >= list.length - 2 ? { images } : {}),
       }))
+      // 已压缩过：只带摘要与压缩点之后的消息，界面里的完整历史不受影响
+      const c = this.active?.compaction
+      if (!c || c.folded <= 0) return mapped
+      return [{ role: 'user', content: c.summary }, ...mapped.slice(Math.min(c.folded, mapped.length))]
     },
     /** 当前深度编排是否已请求暂停（用于顶栏「暂停/继续」按钮切换） */
     deepPaused(): boolean {
@@ -254,8 +265,19 @@ export const useChatStore = defineStore('chat', {
       const s = this.active
       if (s && !this.sending) {
         s.messages = []
+        // 消息清空后压缩记录随之失效
+        s.compaction = undefined
         this.persist()
       }
+    },
+    /** 指定当前会话的工作目录（传空串清除）：本机命令与文件工具默认在此目录内操作 */
+    setWorkDir(dir: string) {
+      const s = this.active
+      if (!s) return
+      const d = dir.trim()
+      if (s.workDir === d) return
+      s.workDir = d || undefined
+      this.persist()
     },
     send(text: string, context?: string, quoteRefs?: { token: string; index: number }[], images?: string[]) {
       return this.deepMode ? this.sendSmart(text, context, quoteRefs, images) : this.sendChat(text, context, quoteRefs, images)
@@ -298,6 +320,7 @@ export const useChatStore = defineStore('chat', {
         route: this.modelRoute || undefined,
         model: this.modelOverride || undefined,
         noTools: true,
+        workDir: this.active?.workDir,
       })
       const ans = out.result?.answer ?? ''
       const saysOrch = /ORCHESTRATE/i.test(ans)
@@ -386,6 +409,7 @@ export const useChatStore = defineStore('chat', {
             images,
             packs: packsStore.enabledPacks,
             memories,
+            workDir: s.workDir,
           },
         )
         if (out.result) {
@@ -393,6 +417,17 @@ export const useChatStore = defineStore('chat', {
           reply.route = out.result.route
           reply.hits = out.result.hits?.length ? out.result.hits : undefined
           if (out.result.usage) reply.usage = out.result.usage
+          const c = out.result.compacted
+          if (c) {
+            reply.compacted = { before: c.before, after: c.after }
+            // 记住摘要：后续轮次只携带摘要与压缩点之后的消息，避免每轮重复压缩。
+            // 已有记录时，内核折叠的首条是上一次的摘要消息本身（不占消息列表下标）。
+            if (c.folded > 0) {
+              const prev = s.compaction?.folded ?? 0
+              s.compaction = { folded: prev + c.folded - (prev > 0 ? 1 : 0), summary: c.summary }
+            }
+            toast.info(`上下文过长，已自动压缩（${fmtTokens(c.before)} → ${fmtTokens(c.after)} tokens）`)
+          }
         }
         if (out.error) {
           // 主动停止产生的 error 不当作失败提示（看门狗超时已单独提示过）
@@ -439,7 +474,7 @@ export const useChatStore = defineStore('chat', {
           '【助手回复】' + excerpt(replyText, 1200),
         ].join('\n')
         // 绕过 chat store 直接裸调 api.chat：不占用 sending 状态，可与会话并行；不带 images/packs，避免打断或叠加成本
-        const out = await api.chat(prompt, [], () => {}, { noTools: true })
+        const out = await api.chat(prompt, [], () => {}, { noTools: true, workDir: this.active?.workDir })
         const items = parseMemoryExtract(out.result?.answer ?? '')
         // 逐条去重（完全相同文本跳过）后入库
         for (const item of items) memoryStore.add(item, 'auto')
@@ -613,7 +648,7 @@ export const useChatStore = defineStore('chat', {
               break
             }
           }
-        }, { reviewPlan: this.reviewPlan, packs: packsStore.enabledPacks, memories })
+        }, { reviewPlan: this.reviewPlan, packs: packsStore.enabledPacks, memories, workDir: s.workDir })
         if (cancelled) return
         reply.content = result.answer
         if (orch) orch.artifact = result.artifact
@@ -798,7 +833,7 @@ export const useChatStore = defineStore('chat', {
               break
             }
           }
-        }, { packs: packsStore.enabledPacks, memories, rerun: { plan, stepIndex, task, outputs } })
+        }, { packs: packsStore.enabledPacks, memories, workDir: s.workDir, rerun: { plan, stepIndex, task, outputs } })
         if (cancelled) return
         const st = orch.steps[stepIndex]
         if (st) {

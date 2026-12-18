@@ -53,6 +53,8 @@ interface TianlingHostBridge {
   mode(): Promise<HostMode>
   setMode(mode: HostMode): Promise<HostMode>
   run(op: 'list' | 'read' | 'write' | 'search' | 'command', args: Record<string, unknown>): Promise<HostRunResult>
+  /** 原生目录选择框（对话页指定会话项目目录）；结果形状同 PluginHostResult */
+  pickDir(): Promise<PluginHostResult>
   resetSession(): Promise<boolean>
   onApproval(cb: (req: HostApprovalRequest) => void): () => void
   replyApproval(id: string, choice: 'once' | 'session' | 'deny'): void

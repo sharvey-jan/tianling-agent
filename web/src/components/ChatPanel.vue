@@ -106,6 +106,7 @@ const ICON_MIC =
 const ICON_PAUSE = '<line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/>'
 const ICON_PLAY = '<polygon points="7 4 20 12 7 20 7 4"/>'
 const ICON_STOP = '<rect x="6" y="6" width="12" height="12" rx="2"/>'
+const ICON_FOLDER = '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>'
 
 interface DocAttach { name: string; content: string; chars?: number; truncated?: boolean }
 const images = ref<string[]>([])
@@ -279,6 +280,32 @@ function removeDoc(i: number) {
 function docContext(): string {
   if (!docs.value.length) return ''
   return '\n\n' + docs.value.map((d) => `【附件 · ${d.name}】\n${d.content}`).join('\n\n')
+}
+
+/* ---- 项目目录（桌面端）：指定当前会话的工作目录 ---- */
+/** 只有桌面客户端能弹出原生目录选择框（浏览器端没有真实路径可用） */
+const desktop = !!window.__tlHost?.available
+
+async function pickWorkDir() {
+  if (!window.__tlHost) return
+  try {
+    const res = await window.__tlHost.pickDir()
+    if (res.canceled) return
+    if (!res.ok || !res.path) {
+      toast.error(res.error || '选择目录失败')
+      return
+    }
+    chat.setWorkDir(res.path)
+    toast.success('已设置项目目录')
+  } catch (e) {
+    toast.error('选择目录失败：' + ((e as Error)?.message || String(e)))
+  }
+}
+
+/** 上下文压缩徽章文案：如「已压缩上下文 12.3k → 3.1k」 */
+function compactLabel(m: { compacted?: { before: number; after: number } }): string {
+  const c = m.compacted
+  return c ? `已压缩上下文 ${fmtTokens(c.before)} → ${fmtTokens(c.after)}` : ''
 }
 
 /* ---- 模型选择 ---- */
@@ -1199,6 +1226,12 @@ function fmtTime(iso: string) {
             <span class="badge" :title="m.route.reason">{{ m.route.reason }}</span>
             <span v-if="hitCount(m)" class="badge jade">引用 {{ hitCount(m) }} 条知识库片段</span>
             <span v-if="usageLabel(m)" class="badge tokens" :title="usageTitle(m)">{{ usageLabel(m) }}</span>
+            <span
+              v-if="m.compacted"
+              class="badge"
+              title="本轮发送前已把较早的对话自动压成摘要；界面里的历史消息不受影响"
+              >{{ compactLabel(m) }}</span
+            >
           </div>
           <div v-if="m.role === 'assistant' && !m.streaming && hitList(m).length" class="sources">
             <div class="sources-head">参考来源 · {{ m.hits!.length }} 条知识库片段</div>
@@ -1311,6 +1344,11 @@ function fmtTime(iso: string) {
           </span>
           <span v-if="reading" class="doc-chip reading">正在读取 {{ reading }}…</span>
         </div>
+        <div v-if="chat.active?.workDir" class="workdir-bar">
+          <span class="workdir-ico" v-html="svg(ICON_FOLDER)" />
+          <span class="workdir-path" :title="chat.active.workDir">项目目录：{{ chat.active.workDir }}</span>
+          <button type="button" class="workdir-x" title="清除项目目录" @click="chat.setWorkDir('')">✕</button>
+        </div>
         <textarea
           ref="composerEl"
           v-model="input"
@@ -1326,6 +1364,15 @@ function fmtTime(iso: string) {
             </button>
             <button :class="['tool', { on: listening }]" type="button" :title="listening ? '停止语音输入' : '语音输入'" @click="toggleVoice">
               <span class="tool-ico" v-html="svg(ICON_MIC)" />
+            </button>
+            <button
+              v-if="desktop"
+              :class="['tool', { set: !!chat.active?.workDir }]"
+              type="button"
+              :title="chat.active?.workDir ? `项目目录：${chat.active.workDir}` : '选择项目目录（指定当前会话的工作目录）'"
+              @click="pickWorkDir"
+            >
+              <span class="tool-ico" v-html="svg(ICON_FOLDER)" />
             </button>
             <button
               v-if="chat.deepMode"
@@ -2358,6 +2405,26 @@ function fmtTime(iso: string) {
   background: var(--seal-soft);
   animation: mic-pulse 1.6s ease-in-out infinite;
 }
+/* 项目目录已设置：常亮但不闪烁（闪烁只给语音识别用） */
+.tool.set { color: var(--seal-text); background: var(--seal-soft); }
+.workdir-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.workdir-ico { display: grid; place-items: center; flex: 0 0 auto; }
+.workdir-ico :deep(svg) { width: 13px; height: 13px; display: block; }
+.workdir-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workdir-x { border: none; background: transparent; color: var(--text-2); font-size: 10px; padding: 0 2px; opacity: 0.7; }
+.workdir-x:hover { opacity: 1; color: var(--seal); }
 @keyframes mic-pulse {
   0%, 100% { box-shadow: 0 0 0 0 var(--seal-soft); }
   50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--seal) 18%, transparent); }
@@ -2475,8 +2542,8 @@ function fmtTime(iso: string) {
 }
 .stop-btn:hover { border-color: var(--seal-strong); color: var(--seal); }
 
-/* 工作模式：暂停/继续/停止统一为图标按钮，与发送按钮同排 */
-.run-actions { display: flex; align-items: center; gap: 6px; margin-right: 8px; }
+/* 工作模式：暂停/继续/停止统一为图标按钮，贴右侧与发送按钮同排 */
+.run-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 8px; }
 .icon-act {
   display: inline-flex;
   align-items: center;

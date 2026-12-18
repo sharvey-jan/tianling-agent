@@ -90,12 +90,25 @@ export interface ChatOutcome {
   error?: string
 }
 
+/** 上下文自动压缩记录（内核 Compaction）：较早的消息被模型压成一段摘要 */
+export interface Compaction {
+  /** 压缩前 / 压缩后的估算 token */
+  before: number
+  after: number
+  /** 被摘要替换的历史消息条数；工具循环内的压缩为 0 */
+  folded: number
+  /** 摘要消息正文（已带「历史对话摘要」前缀，可直接作为一条消息回传） */
+  summary: string
+}
+
 export interface ChatResult {
   answer: string
   route: RouteDecision
   hits: RagHit[]
   /** 本次对话的 token 用量 */
   usage?: Usage
+  /** 本轮发生上下文自动压缩时存在 */
+  compacted?: Compaction
 }
 
 export interface ChatMessage {
@@ -200,6 +213,8 @@ export const api = {
       mode?: 'plugin'
       /** 内部调用（意图判定/记忆提取）：不注入工具定义与工具循环 */
       noTools?: boolean
+      /** 当前会话工作目录：本机工具的默认目录 */
+      workDir?: string
     },
   ): Promise<ChatOutcome> =>
     kernel()
@@ -214,6 +229,7 @@ export const api = {
           memories: opts?.memories || [],
           mode: opts?.mode || '',
           noTools: !!opts?.noTools,
+          workDir: opts?.workDir || '',
         }),
         onDelta,
       )
@@ -225,7 +241,7 @@ export const api = {
     task: string,
     history: ChatMessage[],
     onEvent: (ev: OrchEvent) => void,
-    opts?: { reviewPlan?: boolean; packs?: SkillPackRef[]; memories?: string[]; rerun?: OrchRerunSpec },
+    opts?: { reviewPlan?: boolean; packs?: SkillPackRef[]; memories?: string[]; rerun?: OrchRerunSpec; workDir?: string },
   ): Promise<OrchResult> =>
     kernel()
       .orchestrate(
@@ -235,6 +251,7 @@ export const api = {
           reviewPlan: !!opts?.reviewPlan && !opts?.rerun,
           packs: opts?.packs || [],
           memories: opts?.memories || [],
+          workDir: opts?.workDir || '',
           ...(opts?.rerun ? { rerun: { ...opts.rerun, plan: { goal: opts.rerun.task, steps: opts.rerun.plan } } } : {}),
         }),
         (evType: string, payload: string) => onEvent({ type: evType as OrchEventType, payload: JSON.parse(payload) }),

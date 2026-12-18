@@ -301,6 +301,7 @@ type chatPayload struct {
 	Memories []string              `json:"memories"`          // 用户长期记忆，注入系统提示词
 	Mode     string                `json:"mode,omitempty"`    // 专用代理模式：空为普通办公助手，"plugin" 为插件开发
 	NoTools  bool                  `json:"noTools,omitempty"` // 内部调用（意图判定/记忆提取）不注入工具
+	WorkDir  string                `json:"workDir,omitempty"` // 当前会话工作目录：本机工具的默认目录
 }
 
 // runAsync 在独立 goroutine 中执行异步工作，避免在 JS 回调内阻塞导致死锁。
@@ -328,6 +329,10 @@ func (a *app) jsChat(this js.Value, args []js.Value) interface{} {
 				return js.Undefined()
 			})
 			defer deltaFn.Release()
+
+			// 会话工作目录按次设置：提示词告知模型，本机工具据此取默认目录
+			a.agent.SetWorkDir(p.WorkDir)
+			a.tools.SetWorkDir(p.WorkDir)
 
 			res, err := a.agent.HandleChat(p.Text, p.History, p.Route, p.Model, p.Packs, p.Memories, p.Images, func(s string) {
 				deltaFn.Invoke(js.ValueOf(s))
@@ -367,10 +372,11 @@ type orchRerun struct {
 type orchPayload struct {
 	Task       string                `json:"task"`
 	History    []llm.Message         `json:"history"`
-	ReviewPlan bool                  `json:"reviewPlan"` // 规划后是否等待用户确认
-	Packs      []agentcore.SkillPack `json:"packs"`      // 技能市场启用的技能包，注入规划与执行提示
-	Memories   []string              `json:"memories"`   // 用户长期记忆，注入 Worker 系统提示词
-	Rerun      *orchRerun            `json:"rerun"`      // 非空时进入单步重跑模式
+	ReviewPlan bool                  `json:"reviewPlan"`        // 规划后是否等待用户确认
+	Packs      []agentcore.SkillPack `json:"packs"`             // 技能市场启用的技能包，注入规划与执行提示
+	Memories   []string              `json:"memories"`          // 用户长期记忆，注入 Worker 系统提示词
+	Rerun      *orchRerun            `json:"rerun"`             // 非空时进入单步重跑模式
+	WorkDir    string                `json:"workDir,omitempty"` // 当前会话工作目录：本机工具的默认目录
 }
 
 // jsOrchestrate 多智能体编排：payload 为 {task}，onEvent(evType, payloadJSON) 接收编排事件流，
@@ -404,6 +410,9 @@ func (a *app) jsOrchestrate(this js.Value, args []js.Value) interface{} {
 			a.orch.SetSkillPacks(p.Packs)
 			// 用户长期记忆按次设置，注入 Worker 系统提示词
 			a.orch.SetMemories(p.Memories)
+			// 会话工作目录按次设置：Worker 提示词告知模型，本机工具据此取默认目录
+			a.orch.SetWorkDir(p.WorkDir)
+			a.tools.SetWorkDir(p.WorkDir)
 
 			// ---- 单步重跑模式：跳过 Planner/Critic，只执行目标步骤 ----
 			if p.Rerun != nil {

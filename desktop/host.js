@@ -7,7 +7,7 @@
  * 安全约定：模式只从磁盘读取；命令固定解释器 + 参数数组，不经过 shell 拼接；
  * 文件路径规范化后拒绝设备/UNC 路径与符号链接；所有输出做大小上限。
  */
-const { BrowserWindow, app, ipcMain } = require('electron')
+const { BrowserWindow, app, dialog, ipcMain } = require('electron')
 const fs = require('fs')
 const fsp = fs.promises
 const os = require('os')
@@ -411,6 +411,19 @@ async function runOp(op, args) {
   }
 }
 
+/** 弹出原生目录选择框，供对话页指定当前会话的项目目录。 */
+async function pickDir() {
+  try {
+    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+    const options = { title: '选择项目目录', properties: ['openDirectory', 'createDirectory'] }
+    const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (res.canceled || !res.filePaths || !res.filePaths.length) return { ok: false, canceled: true }
+    return { ok: true, path: res.filePaths[0] }
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e))
+  }
+}
+
 function setMode(next) {
   if (!MODES.has(next)) return Promise.reject(new Error('无效的权限模式'))
   if (next === 'full' && mode !== 'full') {
@@ -436,6 +449,7 @@ function initHost() {
   ipcMain.handle('host:mode:get', () => mode)
   ipcMain.handle('host:mode:set', (_e, next) => setMode(next))
   ipcMain.handle('host:run', (_e, op, args) => runOp(op, args))
+  ipcMain.handle('host:pick-dir', () => pickDir())
   ipcMain.handle('host:reset-session', () => {
     sessionGrants.clear()
     return true
@@ -449,6 +463,7 @@ module.exports = {
   getMode,
   setMode,
   runOp,
+  pickDir,
   requestApproval,
   resolveApproval,
   rejectAllApprovals,

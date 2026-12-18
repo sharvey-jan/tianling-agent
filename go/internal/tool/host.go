@@ -1,6 +1,9 @@
 package tool
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // 桌面本机工具：命令执行与真实文件系统读写、查找。
 // 具体执行与审批在 Electron 主进程完成；Go 侧只负责声明与参数传递。
@@ -8,6 +11,7 @@ import "fmt"
 
 type hostTool struct {
 	host    HostCaller
+	reg     *Registry
 	op      string
 	name    string
 	desc    string
@@ -26,13 +30,71 @@ func (t *hostTool) Run(args map[string]any) (string, error) {
 	if t.host == nil {
 		return "", fmt.Errorf("本机能力仅在桌面客户端可用")
 	}
-	return t.host.Call(t.op, args)
+	return t.host.Call(t.op, applyWorkDir(t.reg.WorkDir(), t.op, args))
 }
 
-func hostTools(h HostCaller) []Tool {
+// applyWorkDir 按会话工作目录补全本机工具参数：命令默认在该目录执行；
+// 文件路径为相对路径（或缺省）时按该目录解析，绝对路径原样保留。
+// 审批流程不受影响，补全后的参数照常交给主进程裁决。
+func applyWorkDir(dir, op string, args map[string]any) map[string]any {
+	if dir == "" {
+		return args
+	}
+	out := make(map[string]any, len(args)+1)
+	for k, v := range args {
+		out[k] = v
+	}
+	switch op {
+	case "command":
+		if strings.TrimSpace(argString(out, "cwd")) == "" {
+			out["cwd"] = dir
+		}
+	case "list":
+		out["path"] = workDirPath(dir, argString(out, "path"), true)
+	case "read", "write":
+		out["path"] = workDirPath(dir, argString(out, "path"), false)
+	case "search":
+		out["root"] = workDirPath(dir, argString(out, "root"), true)
+	}
+	return out
+}
+
+// workDirPath 相对路径按工作目录补全；绝对路径原样返回；
+// 路径为空时，defToDir 为真则取工作目录本身（列目录 / 搜索），否则保持为空交由主进程报错。
+func workDirPath(dir, p string, defToDir bool) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		if defToDir {
+			return dir
+		}
+		return p
+	}
+	if isAbsPath(p) {
+		return p
+	}
+	sep := "/"
+	if strings.ContainsRune(dir, '\\') || (len(dir) >= 2 && dir[1] == ':') {
+		sep = "\\"
+	}
+	return strings.TrimRight(dir, `/\`) + sep + strings.TrimLeft(p, `/\`)
+}
+
+// isAbsPath 判断是否为绝对路径（兼容 Windows 盘符 / UNC 与 POSIX 根路径）。
+func isAbsPath(p string) bool {
+	if p == "" {
+		return false
+	}
+	if p[0] == '/' || p[0] == '\\' {
+		return true
+	}
+	return len(p) >= 2 && p[1] == ':'
+}
+
+func hostTools(h HostCaller, reg *Registry) []Tool {
 	return []Tool{
 		&hostTool{
 			host: h,
+			reg:  reg,
 			op:   "command",
 			name: "shell_exec",
 			desc: "在用户本机执行 Shell 命令并返回输出（Windows 为 PowerShell/CMD，macOS/Linux 为 sh）。" +
@@ -48,6 +110,7 @@ func hostTools(h HostCaller) []Tool {
 		},
 		&hostTool{
 			host: h,
+			reg:  reg,
 			op:   "list",
 			name: "pc_list_dir",
 			desc: "列出 Windows 本机真实目录内容（支持任意磁盘路径）。仅在用户开启「本机能力」后可用；" +
@@ -61,6 +124,7 @@ func hostTools(h HostCaller) []Tool {
 		},
 		&hostTool{
 			host: h,
+			reg:  reg,
 			op:   "read",
 			name: "pc_read_file",
 			desc: "读取 Windows 本机真实文本文件（最大 1MB，二进制不支持）。仅在用户开启「本机能力」后可用；" +
@@ -74,6 +138,7 @@ func hostTools(h HostCaller) []Tool {
 		},
 		&hostTool{
 			host: h,
+			reg:  reg,
 			op:   "write",
 			name: "pc_write_file",
 			desc: "向 Windows 本机写入文本文件（覆盖，最大 5MB）。仅在用户开启「本机能力」后可用；" +
@@ -88,6 +153,7 @@ func hostTools(h HostCaller) []Tool {
 		},
 		&hostTool{
 			host: h,
+			reg:  reg,
 			op:   "search",
 			name: "pc_search_files",
 			desc: "在 Windows 本机目录下按文件名或文件内容搜索（最多 5000 个文件 / 200 条结果）。" +

@@ -3,12 +3,14 @@
  *
  * 关键上限：id 需匹配 /^[a-z][a-z0-9._-]{2,48}$/（小写字母开头，3–49 位）；
  * 贡献点总数 ≤ 20，声明式 blocks 节点数（含 row 递归）≤ 200，html 型 UI ≤ 400KB；
- * 单个 insertText 文本 ≤ 20000 字；accent 仅接受 #RRGGBB。
+ * 单个 insertText 文本 ≤ 20000 字；accent 仅接受 #RRGGBB；
+ * network 需 net 权限且域名 ≤ 50 个，tasks 需 tasks 权限且任务 ≤ 20 个（规则见 taskdef.ts）。
  *
  * sanitizeHtml 只做保守过滤（移除外链 <script src>、iframe/object/embed、javascript: 链接），
  * 真正的隔离依赖 PluginFrame 的 sandbox iframe，不能单独作为安全边界。
  */
 import { BACKGROUND_IMAGE_RE, MAX_BACKGROUND_CHARS } from './layout'
+import { MAX_TASKS_PER_PLUGIN, validateTaskDef } from './taskdef'
 import {
   PLUGIN_PERMISSIONS,
   PLUGIN_TABS,
@@ -20,7 +22,9 @@ import {
   type PluginManifest,
   type PluginMessageAction,
   type PluginNavPage,
+  type PluginNetwork,
   type PluginPermission,
+  type PluginTaskDef,
   type PluginUI,
 } from './types'
 
@@ -30,6 +34,9 @@ const MAX_CONTRIBUTIONS = 20
 const MAX_HTML_CHARS = 400 * 1024
 const MAX_BLOCKS = 200
 const MAX_INSERT_TEXT = 20000
+const MAX_HOSTS = 50
+/** 域名白名单条目：主机名（可带端口），或以 *. 开头的通配（匹配任意子域）。 */
+const HOST_RE = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:\d{1,5})?$/i
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
@@ -215,6 +222,42 @@ function validateUI(raw: unknown, path: string): PluginUI {
   fail(`${path}.type 必须是 blocks / html`)
 }
 
+/** 网络声明：必须先申请 net 权限；allowedHosts 逐项校验并去重、归一化为小写。 */
+function validateNetwork(raw: unknown, permissions: PluginPermission[]): PluginNetwork | undefined {
+  if (raw === undefined) return undefined
+  if (!permissions.includes('net')) fail('声明 network 需要申请 net 权限')
+  if (!isRecord(raw)) fail('network 必须是对象')
+  const out: PluginNetwork = {}
+  if (raw.allowedHosts !== undefined) {
+    const hosts = needArray(raw.allowedHosts, 'network.allowedHosts')
+    if (hosts.length > MAX_HOSTS) fail(`network.allowedHosts 不能超过 ${MAX_HOSTS} 个`)
+    const list: string[] = []
+    hosts.forEach((h, i) => {
+      const host = needString(h, `network.allowedHosts[${i}]`).trim().toLowerCase()
+      if (!HOST_RE.test(host)) fail(`network.allowedHosts[${i}] 不是合法域名：${String(h)}`)
+      if (!list.includes(host)) list.push(host)
+    })
+    out.allowedHosts = list
+  }
+  return out
+}
+
+/** 后台任务声明：必须先申请 tasks 权限；任务 id 在清单内唯一。 */
+function validateTasks(raw: unknown, permissions: PluginPermission[]): PluginTaskDef[] | undefined {
+  if (raw === undefined) return undefined
+  if (!permissions.includes('tasks')) fail('声明 tasks 需要申请 tasks 权限')
+  const list = needArray(raw, 'tasks')
+  if (list.length > MAX_TASKS_PER_PLUGIN) fail(`tasks 不能超过 ${MAX_TASKS_PER_PLUGIN} 个`)
+  const ids = new Set<string>()
+  return list.map((item, i) => {
+    const res = validateTaskDef(item, `tasks[${i}]`)
+    if (!res.ok) fail(res.error)
+    if (ids.has(res.def.id)) fail(`tasks[${i}].id 与其它任务重复：${res.def.id}`)
+    ids.add(res.def.id)
+    return res.def
+  })
+}
+
 export type ManifestValidation =
   | { ok: true; manifest: PluginManifest }
   | { ok: false; error: string }
@@ -332,9 +375,14 @@ export function validateManifest(raw: unknown): ManifestValidation {
     if (messageActions.length) contributes.messageActions = messageActions
     if (styles) contributes.styles = styles
 
+    const network = validateNetwork(data.network, permissions)
+    const tasks = validateTasks(data.tasks, permissions)
+
     const manifest: PluginManifest = { id, name, version, description, permissions, contributes }
     if (author) manifest.author = author
     if (icon) manifest.icon = icon
+    if (network) manifest.network = network
+    if (tasks) manifest.tasks = tasks
     return { ok: true, manifest }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
@@ -365,5 +413,6 @@ export function manifestSummary(m: PluginManifest): string {
   if (c.floating?.length) parts.push(`${c.floating.length} 个悬浮窗`)
   if (c.composerActions?.length) parts.push(`${c.composerActions.length} 个按钮`)
   if (c.messageActions?.length) parts.push(`${c.messageActions.length} 个消息动作`)
+  if (m.tasks?.length) parts.push(`${m.tasks.length} 个后台任务`)
   return parts.length ? parts.join(' · ') : '无贡献点'
 }

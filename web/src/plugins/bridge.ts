@@ -1,6 +1,7 @@
 /**
  * 插件沙箱桥（父窗口侧）：iframe 内的 window.tianlingPlugin 通过 postMessage 发起受限调用，
- * 本模块按 BRIDGE_METHOD_PERMISSION 权限矩阵校验 manifest 权限后分发到 store / api / 事件总线。
+ * 本模块按 BRIDGE_METHOD_PERMISSION 权限矩阵校验 manifest 权限后分发到 store / api / 事件总线 /
+ * 文件 / 网络 / 后台任务。
  *
  * 协议：请求 { __tlPlugin: 1, pluginId, requestId, method, params }，回包 { __tlPlugin: 1, requestId, ok, data?, error? }。
  * 约定：只在主线程执行（依赖 Vue store 与 DOM 事件）；不信任 iframe 传来的 pluginId 与参数，逐项校验；
@@ -11,9 +12,13 @@ import { api } from '../api/tianling'
 import { usePluginStore } from '../stores/plugins'
 import { useSettingsStore } from '../stores/settings'
 import { useSkillPackStore } from '../stores/skillpacks'
+import { useTaskStore, type PluginTaskInfo } from '../stores/tasks'
 import { useToastStore } from '../stores/toast'
 import { emitInsertText } from './bus'
+import { pluginList, pluginRead, pluginRemove, pluginWrite } from './fs'
 import type { PluginLayout } from './layout'
+import { pluginFetch } from './net'
+import { runTask } from './scheduler'
 import type { PluginManifest, PluginPermission } from './types'
 
 /** 沙箱桥接方法 → 所需权限。父窗口按此矩阵放行。 */
@@ -30,6 +35,17 @@ export const BRIDGE_METHOD_PERMISSION: Record<string, PluginPermission> = {
   'chat.send': 'chat:send',
   notify: 'notify',
   'layout.set': 'layout',
+  'fs.read': 'fs:read',
+  'fs.write': 'fs:write',
+  'fs.list': 'fs:read',
+  'fs.remove': 'fs:write',
+  'net.fetch': 'net',
+  'tasks.list': 'tasks',
+  'tasks.create': 'tasks',
+  'tasks.update': 'tasks',
+  'tasks.remove': 'tasks',
+  'tasks.run': 'tasks',
+  'tasks.logs': 'tasks',
 }
 
 function asParams(params: unknown): Record<string, unknown> {
@@ -61,6 +77,23 @@ function readMcpServers(): unknown[] {
     return Array.isArray(data) ? data : []
   } catch {
     return []
+  }
+}
+
+/** 任务摘要（不暴露步骤细节，避免把大段内容塞进沙箱）。 */
+function taskBrief(t: PluginTaskInfo) {
+  return {
+    id: t.def.id,
+    name: t.def.name,
+    source: t.source,
+    schedule: t.def.schedule,
+    steps: t.def.steps.length,
+    enabled: t.state.enabled,
+    nextRunAt: t.state.nextRunAt ?? null,
+    lastRunAt: t.state.lastRunAt ?? null,
+    lastStatus: t.state.lastStatus ?? null,
+    lastError: t.state.lastError ?? null,
+    runs: t.state.runs,
   }
 }
 
@@ -148,6 +181,61 @@ export async function callBridge(manifest: PluginManifest, method: string, param
       store.setLayout(layout)
       store.applyLayout()
       return { ok: true }
+    }
+    case 'fs.read':
+      return pluginRead(manifest, p.path)
+    case 'fs.write':
+      return pluginWrite(manifest, p.path, p.content)
+    case 'fs.list':
+      return pluginList(manifest, p.path)
+    case 'fs.remove':
+      return pluginRemove(manifest, p.path)
+    case 'net.fetch': {
+      const headers = p.headers
+      if (headers !== undefined && (headers === null || typeof headers !== 'object' || Array.isArray(headers))) {
+        throw new Error('参数 headers 必须是对象')
+      }
+      return pluginFetch(manifest, {
+        url: needString(p.url, 'url'),
+        method: typeof p.method === 'string' ? p.method : undefined,
+        headers: headers as Record<string, string> | undefined,
+        body: typeof p.body === 'string' ? p.body : undefined,
+      })
+    }
+    case 'tasks.list': {
+      const tasks = useTaskStore()
+      await tasks.load()
+      return tasks.tasksOf(manifest).map(taskBrief)
+    }
+    case 'tasks.create': {
+      const tasks = useTaskStore()
+      await tasks.load()
+      const def = await tasks.create(manifest, p.task ?? p)
+      const info = tasks.find(manifest, def.id)
+      return info ? taskBrief(info) : { id: def.id, name: def.name }
+    }
+    case 'tasks.update': {
+      const tasks = useTaskStore()
+      await tasks.load()
+      const id = needString(p.id, 'id')
+      return taskBrief(await tasks.update(manifest, id, p))
+    }
+    case 'tasks.remove': {
+      const tasks = useTaskStore()
+      await tasks.load()
+      await tasks.remove(manifest, needString(p.id, 'id'))
+      return { ok: true }
+    }
+    case 'tasks.run': {
+      const id = needString(p.id, 'id')
+      return runTask(manifest.id, id, 'manual')
+    }
+    case 'tasks.logs': {
+      const tasks = useTaskStore()
+      await tasks.load()
+      const id = typeof p.id === 'string' && p.id ? p.id : undefined
+      const limit = typeof p.limit === 'number' && Number.isFinite(p.limit) ? p.limit : 50
+      return tasks.logsOf(manifest.id, id, limit)
     }
     default:
       throw new Error(`不支持的插件接口：${method}`)

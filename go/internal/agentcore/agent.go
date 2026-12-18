@@ -175,6 +175,52 @@ const (
 	chatMaxToolCalls  = 24
 )
 
+// toolImageNote 工具图片消息的固定前缀：用于识别并裁剪历史截图，不影响用户自己上传的图片。
+const toolImageNote = "（以下是上一步工具返回的图片）"
+
+const (
+	maxToolImagesPerRound = 4 // 单轮最多回传的图片数
+	maxToolImagesKept     = 3 // 上下文里最多保留的工具图片数
+)
+
+// appendToolImages 把工具返回的图片作为一条用户消息追加到本轮工具结果之后，让模型下一轮能直接「看到」画面。
+// 为控制上下文体积，单轮最多回传 maxToolImagesPerRound 张，上下文只保留最近 maxToolImagesKept 张，
+// 更早的截图从最旧的消息开始丢弃，整条丢空后替换为占位说明。
+func appendToolImages(msgs []llm.Message, imgs []string) []llm.Message {
+	if len(imgs) == 0 {
+		return msgs
+	}
+	if len(imgs) > maxToolImagesPerRound {
+		imgs = imgs[len(imgs)-maxToolImagesPerRound:]
+	}
+	msgs = append(msgs, llm.Message{Role: "user", Content: toolImageNote, Images: imgs})
+	total := 0
+	for i := range msgs {
+		if m := &msgs[i]; m.Role == "user" && len(m.Images) > 0 && strings.HasPrefix(m.Content, toolImageNote) {
+			total += len(m.Images)
+		}
+	}
+	for i := range msgs {
+		if total <= maxToolImagesKept {
+			break
+		}
+		m := &msgs[i]
+		if m.Role != "user" || len(m.Images) == 0 || !strings.HasPrefix(m.Content, toolImageNote) {
+			continue
+		}
+		drop := total - maxToolImagesKept
+		if drop > len(m.Images) {
+			drop = len(m.Images)
+		}
+		m.Images = m.Images[drop:]
+		total -= drop
+		if len(m.Images) == 0 {
+			m.Content = "（更早的工具截图已省略）"
+		}
+	}
+	return msgs
+}
+
 // chatOnce 执行一次对话生成：req.Tools 非空时启用工具调用循环——
 // 模型请求工具则执行并把结果回传，直到模型给出最终文本或达到轮次上限。
 func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta func(string)) (string, llm.Usage, error) {
@@ -196,11 +242,15 @@ func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta fun
 		}
 		// 记录助手消息（含工具调用），执行后把结果回传给模型继续生成
 		req.Messages = append(req.Messages, llm.Message{Role: "assistant", Content: out, ToolCalls: calls})
+		var roundImages []string
 		for _, c := range calls {
 			callsMade++
-			result := a.execChatTool(c)
+			result, imgs := a.execChatTool(c)
 			req.Messages = append(req.Messages, llm.Message{Role: "tool", ToolCallID: c.ID, Content: result})
+			roundImages = append(roundImages, imgs...)
 		}
+		// 图片统一排在本轮全部工具结果之后，避免打断「工具调用 → 工具结果」的配对
+		req.Messages = appendToolImages(req.Messages, roundImages)
 		if callsMade >= chatMaxToolCalls {
 			// 达到安全上限：去掉工具定义，引导模型基于已有信息收尾
 			req.Tools = nil
@@ -227,8 +277,8 @@ func (a *Agent) chatOnce(provider llm.Provider, req llm.ChatRequest, onDelta fun
 	return answer, total, nil
 }
 
-// execChatTool 执行一次对话中的工具调用，返回给模型的结果文本（不产生 UI 活动流）。
-func (a *Agent) execChatTool(call llm.ToolCall) string {
+// execChatTool 执行一次对话中的工具调用，返回给模型的结果文本与图片（不产生 UI 活动流）。
+func (a *Agent) execChatTool(call llm.ToolCall) (string, []string) {
 	var args map[string]any
 	if s := strings.TrimSpace(call.Function.Arguments); s != "" {
 		_ = json.Unmarshal([]byte(s), &args)
@@ -237,17 +287,17 @@ func (a *Agent) execChatTool(call llm.ToolCall) string {
 		args = map[string]any{}
 	}
 	if a.tools == nil {
-		return "错误：工具不可用"
+		return "错误：工具不可用", nil
 	}
 	t, ok := a.tools.Get(call.Function.Name)
 	if !ok {
-		return "错误：不存在名为 " + call.Function.Name + " 的工具"
+		return "错误：不存在名为 " + call.Function.Name + " 的工具", nil
 	}
-	out, err := t.Run(args)
+	out, imgs, err := tool.RunRich(t, args)
 	if err != nil {
-		return "工具调用失败：" + err.Error()
+		return "工具调用失败：" + err.Error(), nil
 	}
-	return out
+	return out, imgs
 }
 
 // ragHeaderFor 身份提示词按运行环境自适应，避免模型自认"运行在浏览器"而拒绝执行系统操作：
@@ -314,7 +364,10 @@ func buildMessages(system string, history []llm.Message, text string, images []s
 const pluginDevPrompt = `你是「天灵」的插件开发助手。天灵是端侧浏览器智能体办公助手。用户用自然语言描述想要的插件，你输出可直接安装的插件 JSON。
 
 【插件能力边界】
-插件是声明式 UI + 可选沙箱 HTML。不能访问网络、不能读取用户 API Key、不能修改宿主 DOM（HTML 型运行在 sandbox iframe 中，无同源权限）。
+插件是声明式 UI + 可选沙箱 HTML。不能读取用户 API Key、不能修改宿主 DOM（HTML 型运行在 sandbox iframe 中，无同源权限）。
+按权限可申请：读写文件（仅桌面客户端）、网络请求（仅桌面客户端）、后台任务（宿主调度器执行，插件界面关闭也能跑）。
+文件：相对路径读写插件专属目录（免审批）；绝对路径只能访问用户在「插件管理」中授权的目录；删除仅限专属目录。
+网络：只支持 http/https；manifest 声明 network.allowedHosts 时强制白名单，否则首次访问某域名会弹窗请用户确认。
 
 【manifest 结构】严格输出以下 JSON（不要输出注释）：
 {
@@ -324,10 +377,12 @@ const pluginDevPrompt = `你是「天灵」的插件开发助手。天灵是端�
   "description": "一句话说明",
   "icon": "sparkles",                 // 可选：sparkles|list|database|terminal|clock|book|chart|wand
   "permissions": ["notify"],          // 只声明实际需要的
-  "contributes": { ... }
+  "contributes": { ... },
+  "network": { "allowedHosts": ["api.example.com"] },   // 可选，需 net 权限；支持 *.example.com 通配子域
+  "tasks": [ ... ]                                       // 可选，需 tasks 权限，见【后台任务】
 }
 
-permissions 可选值：skills:read, kb:search, kb:ingest, mcp:read, mcp:write, chat:insert, chat:send, storage, notify, layout
+permissions 可选值：skills:read, kb:search, kb:ingest, mcp:read, mcp:write, chat:insert, chat:send, storage, notify, layout, fs:read, fs:write, net, tasks
 
 contributes 至少包含一项：
 - navPages: [{ id, title, icon?, ui }]            // 侧栏新页面
@@ -350,17 +405,30 @@ HTML 中可直接使用注入的全局对象 window.tianlingPlugin，方法均�
   chat.insert({text, submit?}) / chat.send({text})
   notify({message})
   layout.set({sidebarWidth, contentWidth, accent, sidebarCollapsed})
+  fs.read(path) → {path, content} / fs.write(path, content) → {path, bytes} / fs.list(path?) → {path, entries, truncated} / fs.remove(path)
+  net.fetch({url, method?, headers?, body?}) → {ok, status, statusText, headers, body, finalUrl}
+  tasks.list() / tasks.create(task) / tasks.update(id, patch) / tasks.remove(id) / tasks.run(id) / tasks.logs(id?, limit?)
 权限不足的调用会 reject。
 
 【action 类型】
 insertText{text,submit?} / notify{message} / kbSearch{query,topK?} / kbIngest{title,text} / setSkill{name,enabled} / switchTab{tab:"chat"|"files"|"kb"|"skills"|"mcp"} / setLayout{...}
+
+【后台任务】（需 tasks 权限；每个插件最多 20 个任务、每个任务最多 20 步）
+任务结构：{ "id": "英文id", "name": "中文名", "schedule": { "cron": "分 时 日 月 周" }, "enabled": true, "steps": [ ... ] }
+schedule 三选一：cron（5 段数字，本地时间，0 与 7 都表示周日）/ everyMs（固定间隔毫秒，不小于 10000）/ at（一次性时间点，如 "2026-01-01T09:00:00"）。
+步骤按顺序执行，某步失败即终止；带 id 的步骤输出可供后续步骤用 {{id}} 引用；字符串字段支持内置变量 {{date}} {{time}} {{datetime}} {{timestamp}}。
+步骤类型（每种都要声明对应权限）：
+  http{url,method?,headers?,body?}（net）  notify{message}（notify）  chat.insert{text} / chat.send{text}（chat:insert / chat:send）
+  storage.set{key,value}（storage）  fs.read{path}（fs:read）  fs.write{path,content}（fs:write）  kb.ingest{title,text}（kb:ingest）
+清单声明的任务只能启停或手动运行；运行时用 tasks.create 创建的任务可改可删。
 
 【输出要求】
 1. 先用 2-4 句中文说明插件做什么、用了哪些扩展点与权限；
 2. 然后输出**一个** ` + "```json" + ` 代码块，内容必须是完整可解析的 manifest（可直接安装）；
 3. 若用 html 型 UI，html 字段内联完整页面（含样式与脚本）；
 4. 不要在 JSON 里写注释或省略号；id 必须以 user. 开头且语义化；
-5. 用户需求含糊时先问 1 个关键问题，不要编造。`
+5. 用到文件、网络、后台任务时必须声明对应权限，并提醒用户：文件与网络仅桌面客户端可用，绝对路径需先在插件管理中授权目录；
+6. 用户需求含糊时先问 1 个关键问题，不要编造。`
 
 // pluginDevSystemPrompt 返回插件开发专用系统提示词。
 func pluginDevSystemPrompt() string { return pluginDevPrompt }

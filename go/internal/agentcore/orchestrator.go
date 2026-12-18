@@ -833,6 +833,7 @@ func (o *Orchestrator) runWorker(task string, plan *planJSON, idx int, prevOutpu
 		}
 		// 记录助手消息（含工具调用），执行工具后把结果回传给模型继续生成
 		req.Messages = append(req.Messages, llm.Message{Role: "assistant", Content: out, ToolCalls: calls})
+		var roundImages []string
 		for _, c := range calls {
 			var result string
 			o.stateMu.Lock()
@@ -857,11 +858,15 @@ func (o *Orchestrator) runWorker(task string, plan *planJSON, idx int, prevOutpu
 				o.stateMu.Unlock()
 				// 沙箱等工具内部状态无锁，DAG 并行 Worker 下串行执行工具调用
 				o.toolMu.Lock()
-				result = o.execTool(idx, c, onEvent)
+				var imgs []string
+				result, imgs = o.execTool(idx, c, onEvent)
 				o.toolMu.Unlock()
+				roundImages = append(roundImages, imgs...)
 			}
 			req.Messages = append(req.Messages, llm.Message{Role: "tool", ToolCallID: c.ID, Content: result})
 		}
+		// 图片统一排在本轮全部工具结果之后，避免打断「工具调用 → 工具结果」的配对
+		req.Messages = appendToolImages(req.Messages, roundImages)
 	}
 
 	// 轮次耗尽（或模型只调工具没输出文本）时，强制做一次不带工具的收尾生成
@@ -887,8 +892,8 @@ func (o *Orchestrator) runWorker(task string, plan *planJSON, idx int, prevOutpu
 	return output, nil
 }
 
-// execTool 执行一次工具调用，并把调用过程作为活动流推送。
-func (o *Orchestrator) execTool(stepIdx int, call llm.ToolCall, onEvent func(evType, payload string)) string {
+// execTool 执行一次工具调用，并把调用过程作为活动流推送；返回给模型的结果文本与图片。
+func (o *Orchestrator) execTool(stepIdx int, call llm.ToolCall, onEvent func(evType, payload string)) (string, []string) {
 	var args map[string]any
 	if s := strings.TrimSpace(call.Function.Arguments); s != "" {
 		_ = json.Unmarshal([]byte(s), &args)
@@ -924,12 +929,12 @@ func (o *Orchestrator) execTool(stepIdx int, call llm.ToolCall, onEvent func(evT
 	})
 	if t == nil {
 		emitActivity(onEvent, Activity{ID: actID, Kind: kind, Title: display, Meta: "未知工具", Status: "failed"})
-		return "错误：不存在名为 " + call.Function.Name + " 的工具"
+		return "错误：不存在名为 " + call.Function.Name + " 的工具", nil
 	}
-	out, err := t.Run(args)
+	out, imgs, err := tool.RunRich(t, args)
 	if err != nil {
 		emitActivity(onEvent, Activity{ID: actID, Kind: kind, Title: display, Meta: "调用失败", Detail: err.Error(), Status: "failed"})
-		return "工具调用失败：" + err.Error()
+		return "工具调用失败：" + err.Error(), nil
 	}
 	// 记录沙箱产物，便于最终结果给出查看/下载入口
 	switch call.Function.Name {
@@ -951,7 +956,7 @@ func (o *Orchestrator) execTool(stepIdx int, call llm.ToolCall, onEvent func(evT
 		Status: "done",
 		Output: clip(out, 1200),
 	})
-	return clip(out, 6000)
+	return clip(out, 6000), imgs
 }
 
 // toolPath 读取工具参数中的 path 字段。

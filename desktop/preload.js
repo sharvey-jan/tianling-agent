@@ -53,3 +53,12 @@ contextBridge.exposeInMainWorld('__tlHost', {
   },
   replyApproval: (id, choice) => ipcRenderer.send('host:approval:reply', id, choice),
 })
+
+// 插件专属能力：专属目录文件读写、主进程网络请求、目录选择框（校验全部在主进程执行）
+contextBridge.exposeInMainWorld('__tlPlugin', {
+  available: true,
+  platform: process.platform,
+  fs: (pluginId, op, args) => ipcRenderer.invoke('plugin:fs', pluginId, op, args),
+  net: (pluginId, args) => ipcRenderer.invoke('plugin:net', pluginId, args),
+  pickDir: () => ipcRenderer.invoke('plugin:pick-dir'),
+})

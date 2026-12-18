@@ -1202,12 +1202,13 @@ const TOOLS = [
   {
     name: 'adb_screenshot',
     readOnly: true,
-    description: '截取当前模拟器屏幕并保存为 PNG 文件，返回本机文件路径与分辨率。用于确认界面状态或留证。',
+    description: '截取当前模拟器屏幕并保存为 PNG 文件，返回本机文件路径与分辨率，并把截图内容一并回传给模型查看。用于确认界面状态或留证。',
     inputSchema: {
       type: 'object',
       properties: {
         device: { type: 'string', description: '设备序列号（可选）' },
         path: { type: 'string', description: '保存到本机的路径（可选，默认系统临时目录）' },
+        inline: { type: 'boolean', description: '是否把截图内容回传给模型查看（默认 true；只看文件、不需要看图时设为 false 以节省 token）' },
       },
     },
     run: async (args, adb) => {
@@ -1226,7 +1227,10 @@ const TOOLS = [
       await fsp.mkdir(path.dirname(target), { recursive: true })
       await fsp.writeFile(target, r.buffer)
       const size = pngSize(r.buffer)
-      return `截图已保存：${target}（${r.buffer.length} 字节，PNG，${size.width}x${size.height}）`
+      const text = `截图已保存：${target}（${r.buffer.length} 字节，PNG，${size.width}x${size.height}）`
+      // 默认把截图内容一并回传，让模型能直接「看到」画面
+      if (args.inline === false || args.inline === 'false') return text
+      return { text, image: { mimeType: 'image/png', data: r.buffer.toString('base64') } }
     },
   },
   {
@@ -1349,8 +1353,19 @@ async function handleRpc(msg, deps) {
         )
         if (!allowed) return { error: { code: -32000, message: '用户拒绝了该模拟器操作' } }
       }
-      const text = await tool.run(args, deps.execAdb || execAdb)
-      return { result: { content: [{ type: 'text', text: String(text || '（无输出）') }] } }
+      const out = await tool.run(args, deps.execAdb || execAdb)
+      // 工具可返回纯文本，或 { text, image: { mimeType, data(base64) } }（如截图）
+      const content = []
+      if (out && typeof out === 'object' && !Array.isArray(out)) {
+        if (out.text) content.push({ type: 'text', text: String(out.text) })
+        if (out.image && out.image.data) {
+          content.push({ type: 'image', mimeType: String(out.image.mimeType || 'image/png'), data: String(out.image.data) })
+        }
+      } else {
+        content.push({ type: 'text', text: String(out || '（无输出）') })
+      }
+      if (!content.length) content.push({ type: 'text', text: '（无输出）' })
+      return { result: { content } }
     }
     return { error: { code: -32601, message: `不支持的方法：${String(method)}` } }
   } catch (e) {

@@ -134,23 +134,47 @@ func (c *mcpClient) listTools() ([]mcpToolDef, error) {
 	return res.Tools, nil
 }
 
-func (c *mcpClient) callTool(name string, args map[string]any) (string, error) {
-	raw, err := c.rpc("tools/call", map[string]any{"name": name, "arguments": args}, false)
-	if err != nil {
-		return "", err
-	}
+// 单次调用最多回传的图片数与单张大小上限（base64 字符数），防止异常服务撑爆上下文。
+const (
+	maxMCPImages    = 4
+	maxMCPImageSize = 6 << 20
+)
+
+// parseToolContent 解析 tools/call 的结果：返回拼接后的文本、图片（dataURL）与错误标志。
+func parseToolContent(raw json.RawMessage) (string, []string, bool, error) {
 	var res struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Data     string `json:"data"`
+			MIMEType string `json:"mimeType"`
 		} `json:"content"`
 		IsError bool `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 	var sb strings.Builder
+	var images []string
 	for _, c := range res.Content {
+		if c.Type == "image" && strings.TrimSpace(c.Data) != "" {
+			mime := strings.TrimSpace(c.MIMEType)
+			if mime != "" && !strings.HasPrefix(mime, "image/") {
+				continue
+			}
+			if mime == "" {
+				mime = "image/png"
+			}
+			if len(images) >= maxMCPImages || len(c.Data) > maxMCPImageSize {
+				if sb.Len() > 0 {
+					sb.WriteString("\n")
+				}
+				sb.WriteString("（有一张图片因数量或体积超限未回传）")
+				continue
+			}
+			images = append(images, "data:"+mime+";base64,"+c.Data)
+			continue
+		}
 		if c.Text != "" {
 			if sb.Len() > 0 {
 				sb.WriteString("\n")
@@ -158,14 +182,25 @@ func (c *mcpClient) callTool(name string, args map[string]any) (string, error) {
 			sb.WriteString(c.Text)
 		}
 	}
-	out := strings.TrimSpace(sb.String())
-	if res.IsError {
-		return "", fmt.Errorf("%s", clipText(out, 300))
+	return strings.TrimSpace(sb.String()), images, res.IsError, nil
+}
+
+func (c *mcpClient) callTool(name string, args map[string]any) (string, []string, error) {
+	raw, err := c.rpc("tools/call", map[string]any{"name": name, "arguments": args}, false)
+	if err != nil {
+		return "", nil, err
 	}
-	if out == "" {
+	out, images, isError, err := parseToolContent(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	if isError {
+		return "", nil, fmt.Errorf("%s", clipText(out, 300))
+	}
+	if out == "" && len(images) == 0 {
 		out = "（工具未返回文本内容）"
 	}
-	return out, nil
+	return out, images, nil
 }
 
 type mcpTool struct {
@@ -193,6 +228,12 @@ func (t *mcpTool) Kind() Kind      { return KindMCP }
 func (t *mcpTool) Display() string { return fmt.Sprintf("%s · %s", t.server, t.def.Name) }
 
 func (t *mcpTool) Run(args map[string]any) (string, error) {
+	out, _, err := t.client.callTool(t.def.Name, args)
+	return out, err
+}
+
+// RunWithImages 实现 ImageTool：把 MCP 返回的图片内容一并交给模型。
+func (t *mcpTool) RunWithImages(args map[string]any) (string, []string, error) {
 	return t.client.callTool(t.def.Name, args)
 }
 

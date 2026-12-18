@@ -7,8 +7,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, type ChatMessage } from '../api/tianling'
 import { extractPluginCandidates, type PluginCandidate } from '../plugins/extract'
+import { getAuthorizedDirs, setAuthorizedDirs } from '../plugins/fs'
+import { getApprovedHosts, setApprovedHosts } from '../plugins/net'
+import { runTask } from '../plugins/scheduler'
+import { describeSchedule } from '../plugins/taskdef'
 import { manifestSummary } from '../plugins/validate'
 import { builtinPlugins, usePluginStore } from '../stores/plugins'
+import { useTaskStore, type PluginTaskInfo } from '../stores/tasks'
 import type { PluginEntry, PluginManifest } from '../plugins/types'
 import { useToastStore } from '../stores/toast'
 import { renderMarkdown } from '../utils/md'
@@ -17,6 +22,7 @@ import PluginIcon from './plugin/PluginIcon.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 
 const plugins = usePluginStore()
+const tasks = useTaskStore()
 const toast = useToastStore()
 
 type View = 'chat' | 'manage'
@@ -45,7 +51,11 @@ const EXAMPLES = [
 let stopRequested = false
 
 onMounted(() => {
-  void plugins.load()
+  void plugins.load().then(async () => {
+    await tasks.load()
+    await tasks.reconcile(plugins.items.map((e) => e.manifest))
+    await refreshAccess()
+  })
 })
 onBeforeUnmount(() => {
   if (generating.value) api.stop()
@@ -235,6 +245,138 @@ async function addTemplate(m: PluginManifest) {
     toast.error((e as Error).message || String(e))
   }
 }
+
+/* ---- 授权目录 / 网络域名 ---- */
+const dirsByPlugin = reactive<Record<string, string[]>>({})
+const hostsByPlugin = reactive<Record<string, string[]>>({})
+
+const hasFs = (m: PluginManifest) => m.permissions.includes('fs:read') || m.permissions.includes('fs:write')
+const hasNet = (m: PluginManifest) => m.permissions.includes('net')
+/** 清单声明的白名单（强制生效，不可撤销）。 */
+const declaredHosts = (m: PluginManifest) => m.network?.allowedHosts ?? []
+/** 用户逐域名授权的列表（仅在清单未声明白名单时生效）。 */
+const approvedHosts = (m: PluginManifest) => (declaredHosts(m).length ? [] : hostsByPlugin[m.id] ?? [])
+
+async function refreshAccess() {
+  for (const e of plugins.items) {
+    const m = e.manifest
+    if (hasFs(m)) dirsByPlugin[m.id] = await getAuthorizedDirs(m.id)
+    if (hasNet(m)) hostsByPlugin[m.id] = await getApprovedHosts(m.id)
+  }
+}
+
+watch(
+  () => plugins.items.map((e) => e.manifest.id).join(','),
+  () => void refreshAccess(),
+)
+
+async function addDir(pluginId: string) {
+  const bridge = window.__tlPlugin
+  if (!bridge?.available) {
+    toast.error('授权目录仅桌面客户端支持')
+    return
+  }
+  try {
+    const res = await bridge.pickDir()
+    if (!res.ok) {
+      if (!res.canceled) toast.error(res.error || '选择目录失败')
+      return
+    }
+    const dir = String(res.path ?? '').trim()
+    if (!dir) return
+    const dirs = await getAuthorizedDirs(pluginId)
+    if (dirs.includes(dir)) {
+      toast.info('该目录已授权')
+      return
+    }
+    dirs.push(dir)
+    await setAuthorizedDirs(pluginId, dirs)
+    dirsByPlugin[pluginId] = dirs
+    toast.success('已授权目录')
+  } catch (e) {
+    toast.error((e as Error).message || String(e))
+  }
+}
+
+async function removeDir(pluginId: string, dir: string) {
+  try {
+    const dirs = (await getAuthorizedDirs(pluginId)).filter((d) => d !== dir)
+    await setAuthorizedDirs(pluginId, dirs)
+    dirsByPlugin[pluginId] = dirs
+    toast.success('已取消授权')
+  } catch (e) {
+    toast.error((e as Error).message || String(e))
+  }
+}
+
+async function revokeHost(pluginId: string, host: string) {
+  try {
+    const hosts = (await getApprovedHosts(pluginId)).filter((h) => h !== host)
+    await setApprovedHosts(pluginId, hosts)
+    hostsByPlugin[pluginId] = hosts
+    toast.success('已撤销该域名')
+  } catch (e) {
+    toast.error((e as Error).message || String(e))
+  }
+}
+
+/* ---- 后台任务 ---- */
+type TaskRow = PluginTaskInfo & { pluginName: string; pluginEnabled: boolean }
+
+const taskRows = computed<TaskRow[]>(() =>
+  plugins.items.flatMap((e) =>
+    tasks.tasksOf(e.manifest).map((t) => ({ ...t, pluginName: e.manifest.name, pluginEnabled: e.enabled })),
+  ),
+)
+
+const busyKey = ref('')
+const openLogs = ref('')
+const keyOf = (row: TaskRow) => `${row.pluginId}::${row.def.id}`
+
+function fmtTime(ts?: number): string {
+  return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'
+}
+
+function statusText(row: TaskRow): string {
+  if (row.state.lastStatus === 'ok') return '上次成功'
+  if (row.state.lastStatus === 'error') return '上次失败'
+  if (row.state.lastStatus === 'skipped') return '已跳过'
+  return ''
+}
+
+function triggerText(trigger: string): string {
+  if (trigger === 'manual') return '手动'
+  if (trigger === 'catchup') return '补跑'
+  return '按时执行'
+}
+
+async function toggleTask(row: TaskRow) {
+  try {
+    await tasks.setEnabled(row.pluginId, row.def.id, !row.state.enabled)
+  } catch (e) {
+    toast.error((e as Error).message || String(e))
+  }
+}
+
+async function runNow(row: TaskRow) {
+  if (busyKey.value) return
+  busyKey.value = keyOf(row)
+  try {
+    const log = await runTask(row.pluginId, row.def.id, 'manual')
+    if (log.ok) toast.success(`「${row.def.name}」执行完成`)
+    else toast.error(`「${row.def.name}」执行失败：${log.error ?? ''}`)
+  } catch (e) {
+    toast.error((e as Error).message || String(e))
+  } finally {
+    busyKey.value = ''
+  }
+}
+
+function toggleLogs(row: TaskRow) {
+  openLogs.value = openLogs.value === keyOf(row) ? '' : keyOf(row)
+}
+
+const logsOf = (row: TaskRow) => tasks.logsOf(row.pluginId, row.def.id, 20)
 </script>
 
 <template>
@@ -355,6 +497,39 @@ async function addTemplate(m: PluginManifest) {
               <span v-for="p in e.manifest.permissions" :key="p" class="perm">{{ p }}</span>
               <span v-if="!e.manifest.permissions.length" class="perm muted">无需权限</span>
             </div>
+            <div v-if="hasFs(e.manifest)" class="access">
+              <div class="access-head">
+                <span>授权目录</span>
+                <button class="mini add" @click="addDir(e.manifest.id)">＋ 添加目录</button>
+              </div>
+              <p v-if="!dirsByPlugin[e.manifest.id]?.length" class="access-empty">
+                未授权目录：插件只能读写自己的专属目录。
+              </p>
+              <div v-else class="chips">
+                <span v-for="d in dirsByPlugin[e.manifest.id]" :key="d" class="chip-item">
+                  <span class="chip-text">{{ d }}</span>
+                  <button class="chip-x" title="取消授权" @click="removeDir(e.manifest.id, d)">×</button>
+                </span>
+              </div>
+            </div>
+            <div v-if="hasNet(e.manifest)" class="access">
+              <div class="access-head"><span>网络域名</span></div>
+              <div class="chips">
+                <span
+                  v-for="h in declaredHosts(e.manifest)"
+                  :key="`m:${h}`"
+                  class="chip-item locked"
+                  title="清单声明的白名单，不可撤销"
+                >{{ h }}</span>
+                <span v-for="h in approvedHosts(e.manifest)" :key="`u:${h}`" class="chip-item">
+                  <span class="chip-text">{{ h }}</span>
+                  <button class="chip-x" title="撤销授权" @click="revokeHost(e.manifest.id, h)">×</button>
+                </span>
+                <span v-if="!declaredHosts(e.manifest).length && !approvedHosts(e.manifest).length" class="access-empty">
+                  首次请求某域名时会弹窗确认。
+                </span>
+              </div>
+            </div>
             <div class="card-foot">
               <button
                 :class="['switch', { on: e.enabled }]"
@@ -374,6 +549,67 @@ async function addTemplate(m: PluginManifest) {
         </article>
       </div>
       <p v-else class="empty">还没有安装任何插件：在对话里生成，或从下方粘贴 / 导入 / 内置模板添加。</p>
+
+      <div class="section-head">
+        <div>
+          <h3 class="display">后台任务</h3>
+          <p class="sub">
+            由宿主调度器执行，插件界面关闭也能跑；应用完全退出期间不执行，下次启动补跑（错过超过 24 小时则跳过）。
+          </p>
+        </div>
+      </div>
+      <div v-if="taskRows.length" class="tasks">
+        <article v-for="row in taskRows" :key="keyOf(row)" class="task">
+          <div class="task-main">
+            <div class="task-title">
+              <strong>{{ row.def.name }}</strong>
+              <span class="badge tiny">{{ row.pluginName }}</span>
+              <span class="badge tiny">{{ row.source === 'manifest' ? '清单' : '自建' }}</span>
+              <span v-if="!row.pluginEnabled" class="badge tiny warn">插件已停用</span>
+            </div>
+            <div class="task-meta">
+              <span>{{ describeSchedule(row.def) }}</span>
+              <span>{{ row.def.steps.length }} 步</span>
+              <span>下次：{{ fmtTime(row.state.nextRunAt) }}</span>
+              <span>上次：{{ fmtTime(row.state.lastRunAt) }}</span>
+              <span v-if="statusText(row)" :class="['status', row.state.lastStatus]">{{ statusText(row) }}</span>
+            </div>
+            <p v-if="row.state.lastError" class="task-err">{{ row.state.lastError }}</p>
+          </div>
+          <div class="task-ops">
+            <button
+              :class="['switch', { on: row.state.enabled }]"
+              role="switch"
+              :aria-checked="row.state.enabled"
+              :title="row.state.enabled ? '停用' : '启用'"
+              @click="toggleTask(row)"
+            >
+              <span class="knob" />
+            </button>
+            <button class="mini" :disabled="!!busyKey" @click="runNow(row)">
+              {{ busyKey === keyOf(row) ? '运行中…' : '立即运行' }}
+            </button>
+            <button class="mini" @click="toggleLogs(row)">{{ openLogs === keyOf(row) ? '收起日志' : '日志' }}</button>
+          </div>
+          <div v-if="openLogs === keyOf(row)" class="task-logs">
+            <p v-if="!logsOf(row).length" class="access-empty">还没有运行记录。</p>
+            <div v-for="(l, li) in logsOf(row)" :key="li" class="log">
+              <div class="log-head">
+                <span :class="['status', l.ok ? 'ok' : 'error']">{{ l.ok ? '成功' : '失败' }}</span>
+                <span>{{ fmtTime(l.startedAt) }}</span>
+                <span>{{ triggerText(l.trigger) }}</span>
+                <span v-if="l.error" class="task-err">{{ l.error }}</span>
+              </div>
+              <div v-for="(s, si) in l.steps" :key="si" class="log-step">
+                <span class="log-type">{{ s.id ? `${s.id}（${s.type}）` : s.type }}</span>
+                <span v-if="s.error" class="task-err">{{ s.error }}</span>
+                <code v-else-if="s.output" class="log-out">{{ s.output }}</code>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+      <p v-else class="empty">还没有后台任务：插件可在 manifest 的 tasks 字段声明，或通过 tasks.create 运行时创建。</p>
 
       <div class="section-head">
         <div>
@@ -571,6 +807,94 @@ async function addTemplate(m: PluginManifest) {
   border: 1px solid var(--border);
 }
 .perm.muted { opacity: 0.7; }
+
+/* ---- 授权目录 / 网络域名 ---- */
+.access { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.access-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.access-empty { margin: 6px 0 0; font-size: 12px; color: var(--text-2); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 6px 3px 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.chip-item.locked { padding-right: 8px; }
+.chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-x {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.chip-x:hover { color: var(--seal-text); }
+
+/* ---- 后台任务 ---- */
+.tasks {
+  padding: 16px clamp(20px, 4vw, 40px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-1);
+}
+.task-main { flex: 1; min-width: 240px; }
+.task-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13.5px; }
+.task-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 12px; color: var(--text-2); }
+.task-err { margin: 4px 0 0; font-size: 12px; color: var(--seal-text); word-break: break-word; }
+.task-ops { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.task-logs {
+  flex: 1 0 100%;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.log { padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; }
+.log-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--text-2); }
+.log-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-top: 4px; font-size: 12px; }
+.log-type { color: var(--text-2); }
+.log-out {
+  max-width: 100%;
+  padding: 1px 5px;
+  background: var(--panel);
+  border-radius: 4px;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.status { font-size: 11.5px; }
+.status.ok { color: var(--jade-text); }
+.status.error { color: var(--seal-text); }
+.status.skipped { color: var(--text-2); }
 .cand-err {
   border: 1px dashed var(--border-strong);
   border-radius: 10px;

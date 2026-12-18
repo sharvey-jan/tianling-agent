@@ -111,6 +111,39 @@ describe('validateManifest', () => {
     const summary = manifestSummary(base() as unknown as PluginManifest)
     expect(summary).toBe('1 个按钮')
   })
+
+  it('network 需先申请 net 权限，域名归一化并去重', () => {
+    expect(errorOf({ ...base(), network: { allowedHosts: ['api.example.com'] } })).toContain('net 权限')
+    const ok = validateManifest({
+      ...base(),
+      permissions: ['net'],
+      network: { allowedHosts: ['API.Example.com', 'api.example.com', '*.cdn.example.com', '127.0.0.1:8080'] },
+    })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) expect(ok.manifest.network?.allowedHosts).toEqual(['api.example.com', '*.cdn.example.com', '127.0.0.1:8080'])
+    expect(errorOf({ ...base(), permissions: ['net'], network: { allowedHosts: ['not a host'] } })).toContain('不是合法域名')
+    expect(errorOf({ ...base(), permissions: ['net'], network: { allowedHosts: 'x' } })).toContain('必须是数组')
+  })
+
+  it('tasks 需先申请 tasks 权限，任务与步骤逐项校验', () => {
+    const task = {
+      id: 'daily',
+      name: '每日提醒',
+      schedule: { cron: '30 9 * * *' },
+      steps: [{ id: 'r', type: 'http', url: 'https://example.com/a', method: 'post' }],
+    }
+    expect(errorOf({ ...base(), tasks: [task] })).toContain('tasks 权限')
+    const ok = validateManifest({ ...base(), permissions: ['tasks'], tasks: [task] })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.manifest.tasks?.[0].steps[0].method).toBe('POST')
+      expect(manifestSummary(ok.manifest)).toContain('1 个后台任务')
+    }
+    expect(errorOf({ ...base(), permissions: ['tasks'], tasks: [{ ...task, schedule: { cron: '99 * * * *' } }] })).toContain('cron')
+    expect(errorOf({ ...base(), permissions: ['tasks'], tasks: [{ ...task, steps: [] }] })).toContain('steps')
+    expect(errorOf({ ...base(), permissions: ['tasks'], tasks: [task, { ...task }] })).toContain('重复')
+    expect(errorOf({ ...base(), permissions: ['tasks'], tasks: [{ ...task, steps: [{ type: 'shell', cmd: 'x' }] }] })).toContain('不支持的步骤类型')
+  })
 })
 
 describe('sanitizeHtml', () => {
@@ -143,6 +176,9 @@ describe('权限映射与桥接', () => {
     'skills.list', 'kb.search', 'kb.ingest',
     'mcp.list', 'mcp.set', 'chat.insert', 'chat.send',
     'notify', 'layout.set',
+    'fs.read', 'fs.write', 'fs.list', 'fs.remove',
+    'net.fetch',
+    'tasks.list', 'tasks.create', 'tasks.update', 'tasks.remove', 'tasks.run', 'tasks.logs',
   ]
 
   it('覆盖所有支持方法', () => {
@@ -153,6 +189,22 @@ describe('权限映射与桥接', () => {
     expect(BRIDGE_METHOD_PERMISSION['mcp.set']).toBe('mcp:write')
     expect(BRIDGE_METHOD_PERMISSION['chat.send']).toBe('chat:send')
     expect(BRIDGE_METHOD_PERMISSION['layout.set']).toBe('layout')
+    expect(BRIDGE_METHOD_PERMISSION['fs.read']).toBe('fs:read')
+    expect(BRIDGE_METHOD_PERMISSION['fs.write']).toBe('fs:write')
+    expect(BRIDGE_METHOD_PERMISSION['fs.list']).toBe('fs:read')
+    expect(BRIDGE_METHOD_PERMISSION['fs.remove']).toBe('fs:write')
+    expect(BRIDGE_METHOD_PERMISSION['net.fetch']).toBe('net')
+    expect(BRIDGE_METHOD_PERMISSION['tasks.run']).toBe('tasks')
+  })
+
+  it('新增能力缺权限时抛错', async () => {
+    const manifest = validateManifest(base())
+    if (!manifest.ok) throw new Error(manifest.error)
+    const m = manifest.manifest
+    await expect(callBridge(m, 'fs.read', { path: 'a.txt' })).rejects.toThrow('插件缺少权限 fs:read')
+    await expect(callBridge(m, 'fs.write', { path: 'a.txt', content: 'x' })).rejects.toThrow('插件缺少权限 fs:write')
+    await expect(callBridge(m, 'net.fetch', { url: 'https://example.com' })).rejects.toThrow('插件缺少权限 net')
+    await expect(callBridge(m, 'tasks.list', {})).rejects.toThrow('插件缺少权限 tasks')
   })
 
   it('无权限时抛错', async () => {

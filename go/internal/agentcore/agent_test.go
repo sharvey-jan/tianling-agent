@@ -22,6 +22,14 @@ func TestPluginDevSystemPromptContainsSpec(t *testing.T) {
 		"messageActions",
 		"window.tianlingPlugin",
 		"chat.send",
+		"fs:read",
+		"fs:write",
+		"net",
+		"tasks",
+		"allowedHosts",
+		"net.fetch",
+		"tasks.create",
+		"【后台任务】",
 		"【action 类型】",
 		"【输出要求】",
 		"user. 开头",
@@ -190,6 +198,43 @@ func TestHandleChatToolLoopDesktop(t *testing.T) {
 	}
 	if len(streamed) == 0 {
 		t.Fatal("应流式输出内容")
+	}
+}
+
+// TestAppendToolImages：工具图片追加在工具结果之后，只保留最近几张，且不影响用户自己的图片。
+func TestAppendToolImages(t *testing.T) {
+	msgs := []llm.Message{{Role: "user", Content: "看这张图", Images: []string{"data:image/png;base64,USER"}}}
+	if got := appendToolImages(msgs, nil); len(got) != 1 {
+		t.Fatal("没有图片时不应追加消息")
+	}
+	for i := 0; i < maxToolImagesKept+1; i++ {
+		msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: "c", Content: "ok"})
+		msgs = appendToolImages(msgs, []string{"data:image/png;base64,IMG"})
+	}
+	kept := 0
+	omitted := false
+	for _, m := range msgs {
+		if m.Role == "user" && strings.HasPrefix(m.Content, toolImageNote) {
+			kept += len(m.Images)
+		}
+		if strings.Contains(m.Content, "已省略") {
+			omitted = true
+		}
+	}
+	if kept != maxToolImagesKept {
+		t.Fatalf("应保留最近 %d 张工具图片，got %d", maxToolImagesKept, kept)
+	}
+	if !omitted {
+		t.Fatal("更早的工具截图应替换为占位说明")
+	}
+	if len(msgs[0].Images) != 1 {
+		t.Fatal("用户自己上传的图片不应被裁剪")
+	}
+	// 单轮超过上限时只保留最新的几张
+	round := appendToolImages(nil, []string{"a", "b", "c", "d", "e"})
+	last := round[len(round)-1]
+	if len(last.Images) != maxToolImagesKept || last.Images[len(last.Images)-1] != "e" {
+		t.Fatalf("单轮超限应只保留最新的 %d 张，got %v", maxToolImagesKept, last.Images)
 	}
 }
 

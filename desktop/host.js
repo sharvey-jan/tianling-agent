@@ -444,4 +444,13 @@ function initHost() {
   app.on('before-quit', rejectAllApprovals)
 }
 
-module.exports = { initHost, getMode, requestApproval }
+module.exports = {
+  initHost,
+  getMode,
+  setMode,
+  runOp,
+  requestApproval,
+  resolveApproval,
+  rejectAllApprovals,
+  resolvePath,
+}

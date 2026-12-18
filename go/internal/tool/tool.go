@@ -41,6 +41,21 @@ type Tool interface {
 	Run(args map[string]any) (string, error)
 }
 
+// ImageTool 可额外返回图片（dataURL）的工具：图片会在下一轮作为用户消息回传给模型，
+// 让模型能直接「看到」工具产出的画面（如模拟器截图、桌面截图）。
+type ImageTool interface {
+	RunWithImages(args map[string]any) (string, []string, error)
+}
+
+// RunRich 执行工具并返回文本与图片；未实现 ImageTool 的工具只返回文本。
+func RunRich(t Tool, args map[string]any) (string, []string, error) {
+	if it, ok := t.(ImageTool); ok {
+		return it.RunWithImages(args)
+	}
+	out, err := t.Run(args)
+	return out, nil, err
+}
+
 // Options 构建注册表所需的依赖。
 type Options struct {
 	Client  *llm.Client

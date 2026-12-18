@@ -4,6 +4,7 @@ import { useSettingsStore } from './stores/settings'
 import { useChatStore } from './stores/chat'
 import { usePluginStore } from './stores/plugins'
 import { onNavigate } from './plugins/bus'
+import { startScheduler } from './plugins/scheduler'
 import { theme } from './utils/theme'
 import { fmtTokens, usageTotal } from './utils/format'
 import ChatPanel from './components/ChatPanel.vue'
@@ -128,8 +129,12 @@ let offPluginNavigate: (() => void) | null = null
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKey)
   desktopMq.addEventListener('change', onDesktopMq)
-  // 加载插件并应用持久化布局；插件 switchTab 通过总线回到宿主导航
-  void plugins.load().then(() => plugins.applyLayout())
+  // 加载插件并应用持久化布局；插件 switchTab 通过总线回到宿主导航；
+  // 插件加载完成后启动后台任务调度器（补跑错过的任务，之后定时轮询）
+  void plugins.load().then(() => {
+    plugins.applyLayout()
+    startScheduler()
+  })
   offPluginNavigate = onNavigate((t) => setTab(t))
 })
 onBeforeUnmount(() => {

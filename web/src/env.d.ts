@@ -58,6 +58,25 @@ interface TianlingHostBridge {
   replyApproval(id: string, choice: 'once' | 'session' | 'deny'): void
 }
 
+interface PluginHostResult {
+  ok: boolean
+  data?: any
+  error?: string
+  /** 仅目录选择框：用户取消 */
+  canceled?: boolean
+  path?: string
+}
+
+/** 桌面客户端注入的插件专属能力桥（浏览器环境不存在）：专属目录文件读写、主进程网络请求、目录选择框 */
+interface TianlingPluginBridge {
+  available: boolean
+  /** win32 / darwin / linux */
+  platform: string
+  fs(pluginId: string, op: 'read' | 'write' | 'list' | 'remove', args: Record<string, unknown>): Promise<PluginHostResult>
+  net(pluginId: string, args: Record<string, unknown>): Promise<PluginHostResult>
+  pickDir(): Promise<PluginHostResult>
+}
+
 interface Window {
   /** 桌面客户端标记（由本地服务注入） */
   __TIANLING_DESKTOP__?: boolean
@@ -65,6 +84,8 @@ interface Window {
   __tlHost?: TianlingHostBridge
   /** 桌面在线更新桥 */
   __tlUpdate?: TianlingUpdateBridge
+  /** 桌面插件专属能力桥 */
+  __tlPlugin?: TianlingPluginBridge
   /** Go WASM 内核暴露的 API（编译自 go/cmd/wasm） */
   tianling: {
     getConfig(): string

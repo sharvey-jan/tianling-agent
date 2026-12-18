@@ -11,6 +11,7 @@ const fs = require('fs')
 const path = require('path')
 const { startServer } = require('./server')
 const { initHost } = require('./host')
+const { initPluginHost } = require('./plugin-host')
 const { startMcpBridge, stopMcpBridge } = require('./mcp-bridge')
 const { startAdbMcpBridge, stopAdbMcpBridge } = require('./adb-mcp')
 const { initUpdater } = require('./updater')
@@ -52,6 +53,8 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      // 窗口最小化 / 隐藏时定时器照常触发，保证插件后台任务继续执行
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.js'),
     },
   })
@@ -88,6 +91,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null)
     initHost()
+    initPluginHost()
     initUpdater()
     try {
       localServer = await startServer({ port: PORT, webRoot: webRoot() })

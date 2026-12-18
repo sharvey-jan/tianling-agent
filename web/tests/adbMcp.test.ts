@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import adb from '../../desktop/adb-mcp.js'
 
 const {
@@ -269,5 +272,37 @@ describe('MCP 服务（桩依赖）', () => {
       const read = await call('adb_devices')
       expect(textOf(read)).toContain('在线设备')
     })
+  })
+
+  it('截图：保存 PNG 并回传图片内容；inline=false 时只回文本', async () => {
+    const png = Buffer.alloc(24)
+    png[0] = 0x89
+    png[1] = 0x50
+    png[2] = 0x4e
+    png[3] = 0x47
+    png.writeUInt32BE(540, 16)
+    png.writeUInt32BE(960, 20)
+    const shotAdb = async (args: string[]) => {
+      const key = args.join(' ')
+      const empty = { code: 0, out: '', err: '', buffer: Buffer.alloc(0) }
+      if (key.includes('devices')) return { ...empty, out: devicesOut }
+      if (key.includes('screencap')) return { ...empty, buffer: png }
+      return empty
+    }
+    const shotPath = path.join(os.tmpdir(), `tianling-shot-test-${process.pid}.png`)
+    try {
+      await withServer({ getMode: () => 'full', requestApproval: async () => true, execAdb: shotAdb }, async (call) => {
+        const r = await call('adb_screenshot', { path: shotPath })
+        expect(textOf(r)).toContain('截图已保存')
+        expect(textOf(r)).toContain('540x960')
+        const img = r.result.content.find((c: any) => c.type === 'image')
+        expect(img.mimeType).toBe('image/png')
+        expect(img.data).toBe(png.toString('base64'))
+        const only = await call('adb_screenshot', { path: shotPath, inline: false })
+        expect(only.result.content.map((c: any) => c.type)).toEqual(['text'])
+      })
+    } finally {
+      fs.rmSync(shotPath, { force: true })
+    }
   })
 })

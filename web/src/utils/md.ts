@@ -1,7 +1,82 @@
-/** 轻量 Markdown 渲染：marked + 消毒（剥离脚本/危险标签/事件属性/危险协议）。 */
-import { marked } from 'marked'
+/** 轻量 Markdown 渲染：marked + KaTeX 数学公式 + 消毒（剥离脚本/危险标签/事件属性/危险协议）。 */
+import { marked, type Tokens } from 'marked'
+import katex from 'katex'
 
 marked.setOptions({ breaks: true, gfm: true })
+
+// ---- 数学公式（KaTeX）----
+// 块级：$$…$$、\[…\]；行内：$…$、\(…\)。代码块与行内代码里的 $ 不受影响。
+// 单美元遵循 Pandoc / GitHub 规则：开闭 $ 两侧不留空白、闭合 $ 后不紧跟数字，
+// 避免把「$5 和 $10」这类金额当成公式。定界符不成对（流式输出到一半）时按普通文本处理。
+
+interface MathToken extends Tokens.Generic {
+  text: string
+  display: boolean
+}
+
+/** 多个标记里最早出现的位置（都没有时为 -1） */
+function earliest(src: string, ...marks: string[]): number {
+  let idx = -1
+  for (const m of marks) {
+    const i = src.indexOf(m)
+    if (i >= 0 && (idx < 0 || i < idx)) idx = i
+  }
+  return idx
+}
+
+const mathBlock = {
+  name: 'mathBlock',
+  level: 'block' as const,
+  start(src: string) {
+    return earliest(src, '$$', '\\[')
+  },
+  tokenizer(src: string): MathToken | undefined {
+    const m =
+      /^\$\$[ \t]*\n?([\s\S]+?)\n?[ \t]*\$\$[ \t]*(?:\n+|$)/.exec(src) ??
+      /^\\\[([\s\S]+?)\\\][ \t]*(?:\n+|$)/.exec(src)
+    if (!m) return undefined
+    return { type: 'mathBlock', raw: m[0], text: m[1].trim(), display: true }
+  },
+  renderer(token: Tokens.Generic) {
+    return renderMath(token as MathToken)
+  },
+}
+
+const mathInline = {
+  name: 'mathInline',
+  level: 'inline' as const,
+  start(src: string) {
+    return earliest(src, '$', '\\(')
+  },
+  tokenizer(src: string): MathToken | undefined {
+    let m = /^\$\$([\s\S]+?)\$\$/.exec(src)
+    if (m) return { type: 'mathInline', raw: m[0], text: m[1].trim(), display: true }
+    m = /^\\\(([\s\S]+?)\\\)/.exec(src)
+    if (m) return { type: 'mathInline', raw: m[0], text: m[1].trim(), display: false }
+    m = /^\$((?:\\.|[^\\$\n])+?)\$/.exec(src)
+    if (!m || /^\s|\s$/.test(m[1]) || /^\d/.test(src.slice(m[0].length))) return undefined
+    return { type: 'mathInline', raw: m[0], text: m[1].trim(), display: false }
+  },
+  renderer(token: Tokens.Generic) {
+    return renderMath(token as MathToken)
+  },
+}
+
+marked.use({ extensions: [mathBlock, mathInline] })
+
+/**
+ * 用 KaTeX 渲染公式。语法错误时 KaTeX 以红色原文提示（不抛错），
+ * 渲染本身异常时回退为转义后的源码，保证消息照常显示。
+ */
+function renderMath(token: MathToken): string {
+  let html: string
+  try {
+    html = katex.renderToString(token.text, { displayMode: token.display, throwOnError: false, strict: 'ignore' })
+  } catch {
+    html = escapeHtml(token.text)
+  }
+  return `<span class="tl-math${token.display ? ' tl-math-block' : ''}">${html}</span>`
+}
 
 export interface RenderOptions {
   /** 为代码块加上「预览 / 复制」工具条（仅聊天界面使用，导出时关闭） */

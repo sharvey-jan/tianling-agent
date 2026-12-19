@@ -72,6 +72,51 @@ describe('renderMarkdown 代码块工具条', () => {
   })
 })
 
+describe('renderMarkdown 数学公式（KaTeX）', () => {
+  it('渲染行内公式 $…$ 与 \\(…\\)', () => {
+    const html = renderMarkdown('质能方程 $E = mc^2$ 以及 \\(a^2 + b^2 = c^2\\)。')
+    expect(html).toContain('class="katex"')
+    expect(html).not.toContain('katex-error')
+    expect(html).not.toContain('$E = mc^2$')
+    expect(html).not.toContain('\\(a^2')
+    expect(html).not.toContain('tl-math-block')
+  })
+
+  it('渲染块级公式 $$…$$ 与 \\[…\\]', () => {
+    const html = renderMarkdown('$$\n\\frac{a}{b}\n$$\n\n\\[x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\\]')
+    expect(html).toContain('katex-display')
+    expect(html).toContain('tl-math-block')
+    expect(html).not.toContain('$$')
+    expect(html).not.toContain('\\[')
+  })
+
+  it('金额等非公式文本不被误判', () => {
+    const html = renderMarkdown('价格是 $5 和 $10，共 $100 元')
+    expect(html).not.toContain('katex')
+    expect(html).toContain('$5 和 $10')
+  })
+
+  it('代码块与行内代码中的 $ 不渲染为公式', () => {
+    const html = renderMarkdown('行内 `$x$`\n\n```js\nconst a = "$y$"\n```')
+    expect(html).not.toContain('katex')
+    expect(html).toContain('<code>$x$</code>')
+    expect(html).toContain('$y$')
+  })
+
+  it('定界符不成对（流式输出到一半）时按文本显示', () => {
+    const html = renderMarkdown('正在输入 $E = mc')
+    expect(html).not.toContain('katex')
+    expect(html).toContain('$E = mc')
+  })
+
+  it('语法错误的公式不抛错，公式中的标签与危险协议不会注入', () => {
+    expect(() => renderMarkdown('$\\frac{1}{$')).not.toThrow()
+    const html = renderMarkdown('$<script>alert(1)</script>$ 与 $\\href{javascript:alert(1)}{x}$')
+    expect(html).not.toContain('<script')
+    expect(html).not.toMatch(/javascript:/i)
+  })
+})
+
 describe('renderMarkdown 消毒', () => {
   it('剥离 script 标签及内容', () => {
     const html = renderMarkdown('前文<script>alert(1)</script>后文')

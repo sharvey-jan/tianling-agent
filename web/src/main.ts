@@ -2,6 +2,8 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import './style.css'
+// 数学公式样式（KaTeX，含字体）：渲染逻辑在 utils/md
+import 'katex/dist/katex.min.css'
 import { registerStorage } from './wasm/idb'
 import { loadWasm } from './wasm/loader'
 import { useSettingsStore } from './stores/settings'
